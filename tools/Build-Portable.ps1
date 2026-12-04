@@ -19,6 +19,12 @@ Start-Process -FilePath $exe -ArgumentList "--version" -RedirectStandardOutput $
 $reported = (Get-Content $out -Raw).Trim()
 if ($reported -ne "Affix $version") { throw "affix.exe reports '$reported', expected 'Affix $version'" }
 
+# The version resource must match too (shown in Explorer file properties).
+$info = (Get-Item $exe).VersionInfo
+foreach ($field in "FileVersion", "ProductVersion") {
+    if ($info.$field -ne $version) { throw "affix.exe $field is '$($info.$field)', expected '$version'" }
+}
+
 $name = "Affix-$version-win-x64"
 $dist = Join-Path $root "dist"
 $stage = Join-Path $dist $name

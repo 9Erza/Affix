@@ -22,3 +22,4 @@ Wszystkie istotne zmiany w Affix. Format według
 - Uruchomienie `affix.exe` dodaje teraz ikonę w zasobniku (menu: Ustawienia, Wstrzymaj, Przywróć wszystko, Zamknij; dymek ze stanem) i stosuje reguły w tle; działa tylko jedna kopia programu. Okna ustawień jeszcze nie ma.
 - *Wstrzymaj* i *Przywróć wszystko* przywracają działającym programom pierwotne ustawienia.
 - Dziennik diagnostyczny w `%LOCALAPPDATA%\Affix\affix.log` (najwyżej 256 KB i jeden starszy plik); wczytywane są teraz pliki języków użytkownika z `%APPDATA%\Affix\locales`.
+- `affix.exe` ma ikonę (tymczasową) i informacje o wersji we właściwościach pliku oraz jest ostry na ekranach o wysokim DPI.

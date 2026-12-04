@@ -54,4 +54,59 @@ fn main() {
     out.push_str("];\n");
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
     fs::write(Path::new(&out_dir).join("locales.rs"), out).expect("write locales.rs");
+
+    // --- 3. Windows resources ---------------------------------------------
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        resources(root, Path::new(&out_dir), &file_version);
+    }
+}
+
+/// Icon, manifest and version resource.
+fn resources(root: &Path, out_dir: &Path, version: &str) {
+    // Forward slashes: a backslash starts an escape in a resource script.
+    let asset = |name: &str| {
+        let path = root.join("assets").join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        path.display().to_string().replace('\\', "/")
+    };
+    // "1.2.3-beta.1" -> 1,2,3,0: the numeric fields have no pre-release part.
+    let core = version.split('-').next().unwrap_or(version);
+    let numbers = format!("{},0", core.replace('.', ","));
+    let script = format!(
+        r#"1 ICON "{icon}"
+1 24 "{manifest}"
+1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Erza"
+      VALUE "FileDescription", "Affix"
+      VALUE "FileVersion", "{version}"
+      VALUE "InternalName", "affix"
+      VALUE "LegalCopyright", "GPL-3.0-only, see NOTICE.md"
+      VALUE "OriginalFilename", "affix.exe"
+      VALUE "ProductName", "Affix"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#,
+        icon = asset("affix.ico"),
+        manifest = asset("affix.manifest"),
+    );
+    let file = out_dir.join("affix.rc");
+    fs::write(&file, script).expect("write affix.rc");
+    embed_resource::compile(&file, embed_resource::NONE)
+        .manifest_required()
+        .expect("compile Windows resources");
 }

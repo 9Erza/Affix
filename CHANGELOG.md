@@ -22,3 +22,4 @@ All notable changes to Affix are documented here. The format follows
 - Running `affix.exe` now puts an icon in the tray (menu: Settings, Pause, Restore all, Quit; tooltip with the state) and applies the rules in the background; only one instance runs at a time. The settings window is not there yet.
 - *Pause* and *Restore all* put running programs back to their original settings.
 - A diagnostic log in `%LOCALAPPDATA%\Affix\affix.log` (at most 256 KB plus one older file); user language files in `%APPDATA%\Affix\locales` are now loaded.
+- `affix.exe` has an icon (temporary), version information in its file properties, and is sharp on high-DPI screens.

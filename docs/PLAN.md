@@ -21,11 +21,12 @@ Exceeding the budget is a bug to fix before the next stage. Results are recorded
 
 ## 3. Technology
 - Rust stable, edition 2024, target `x86_64-pc-windows-msvc`.
-- Dependencies: `windows` (WinAPI), `serde` + `toml` (config and locales).
-  Planned for stage 3, with the owner's approval: `embed-resource` (build only: manifest, icon, version resource).
+- Dependencies: `windows` (WinAPI), `serde` + `toml` (config and locales), and at build time only
+  `embed-resource` (manifest, icon, version resource; `assets/`).
 - UI: plain Win32 (window, ListView, check boxes). No WebView, no GPU, no frameworks.
 - Manifest: `asInvoker`, DPI `PerMonitorV2`, Common Controls 6, `supportedOS` Windows 10/11.
-- Version resource (`FileVersion`, `ProductVersion`) generated from `version.txt` in stage 3.
+- Version resource (`FileVersion`, `ProductVersion`) generated from `version.txt` by `build.rs`.
+- `assets/affix.ico` is a temporary icon.
 
 ## 4. Architecture
 ```
