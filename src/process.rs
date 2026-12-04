@@ -67,7 +67,7 @@ pub struct Inspection {
 }
 
 #[cfg(windows)]
-pub use win::{WindowsBackend, inspect, snapshot, windows_dir};
+pub use win::{WindowsBackend, inspect, pids, snapshot, windows_dir};
 
 #[cfg(windows)]
 mod win {
@@ -79,6 +79,7 @@ mod win {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
+    use windows::Win32::System::ProcessStatus::K32EnumProcesses;
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     use windows::Win32::System::Threading::{
@@ -181,6 +182,26 @@ mod win {
         fn set_cpu_sets(&self, ids: Option<&[u32]>) -> Result<()> {
             // SAFETY: the handle is open; the slice carries its own length.
             unsafe { SetProcessDefaultCpuSets(self.0, ids) }.ok()
+        }
+    }
+
+    /// PIDs of every process, in the system's order; no process is opened.
+    /// None when they cannot be listed.
+    pub fn pids() -> Option<Vec<u32>> {
+        let mut ids = vec![0u32; 1024];
+        loop {
+            let size = u32::try_from(size_of_val(ids.as_slice())).ok()?;
+            let mut written = 0u32;
+            // SAFETY: `size` is the byte length of `ids`; `written` is writable.
+            unsafe { K32EnumProcesses(ids.as_mut_ptr(), size, &mut written) }
+                .ok()
+                .ok()?;
+            // A full buffer may mean there are more.
+            if written < size {
+                ids.truncate(written as usize / size_of::<u32>());
+                return Some(ids);
+            }
+            ids.resize(ids.len() * 2, 0);
         }
     }
 
@@ -405,6 +426,12 @@ mod win {
         fn snapshot_contains_this_process() {
             let list = snapshot().expect("snapshot");
             assert!(list.iter().any(|(pid, _)| *pid == std::process::id()));
+        }
+
+        #[test]
+        fn the_pid_list_contains_this_process() {
+            let list = pids().expect("pids");
+            assert!(list.contains(&std::process::id()));
         }
 
         #[test]

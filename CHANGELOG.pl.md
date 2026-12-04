@@ -18,3 +18,4 @@ Wszystkie istotne zmiany w Affix. Format według
 - `affix --topology`: lista procesorów logicznych, rdzeni, pamięci L3, klas wydajności i zestawów dostępnych na tym procesorze.
 - `affix --watch`: stosuje reguły z `config.toml` do działających i nowo uruchamianych programów (affinity albo CPU Sets), do pięciu razy przywraca zmienione ustawienia i nigdy nie rusza programów chronionych ani z folderu Windows.
 - `affix --inspect <PID>`: pokazuje ścieżkę, affinity i CPU Sets procesu, niczego nie zmieniając.
+- `affix --watch` zużywa znacznie mniej procesora, gdy nie startują żadne programy: pełną listę procesów odczytuje tylko po pojawieniu się nowego procesu oraz raz na minutę.

@@ -47,7 +47,9 @@ Pure logic has no WinAPI and has tests.
   (exe, reason) error at most once per 60 s. Log messages are for diagnostics and stay in English.
 
 ### Watcher (one tick)
-1. `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)`: PID + file name of every process, once.
+1. `K32EnumProcesses`: PIDs only (cheap). `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` (PID + file name of every
+   process) is taken only when a PID is new or has moved in the list, and at least every 60 s; otherwise the last
+   snapshot, minus exited processes, is used.
 2. For each name: lookup in `HashMap<name, rules>`. No rule = nothing (no handle is opened).
 3. New instance (PID not in state): `OpenProcess` with the rights from `SECURITY.md`, creation time
    (`GetProcessTimes`) and path (`QueryFullProcessImageNameW`) from THE SAME handle, safety checks, rule choice

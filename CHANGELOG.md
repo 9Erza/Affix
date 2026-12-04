@@ -18,3 +18,4 @@ All notable changes to Affix are documented here. The format follows
 - `affix --topology`: lists logical processors, cores, L3 caches, efficiency classes and the presets available on this CPU.
 - `affix --watch`: applies the rules from `config.toml` to running and newly started programs (affinity or CPU Sets), re-applies changed settings up to five times and never touches protected or Windows programs.
 - `affix --inspect <PID>`: shows a process path, affinity and CPU Sets without changing anything.
+- `affix --watch` uses far less CPU while no programs are starting: the full process list is read only when a new process appears, and once a minute.

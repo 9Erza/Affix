@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Watcher: ONE process snapshot per tick, name lookup in the rule set,
-//! changes only for new instances. Drift check every 10 s, at most 5 re-applies
+//! Watcher: one process list per tick (a full snapshot only when a PID is new),
+//! name lookup in the rule set, changes only for new instances. Drift check every 10 s, at most 5 re-applies
 //! per instance, then Affix leaves it alone (docs/PLAN.md "Watcher").
 //!
 //! `Engine` is the pure state machine; Windows sits behind `Backend`.
@@ -15,6 +15,61 @@ pub const DRIFT_CHECK: Duration = Duration::from_secs(10);
 pub const MAX_DRIFT_REAPPLIES: u32 = 5;
 /// The same (exe, reason) problem is reported at most once in this time.
 pub const REPORT_REPEAT: Duration = Duration::from_secs(60);
+
+/// A full snapshot is taken at least this often, whatever the PID list says.
+pub const FULL_REFRESH: Duration = Duration::from_secs(60);
+
+/// The last full snapshot, reused while no process has started.
+///
+/// A snapshot costs milliseconds of CPU, a PID list about a hundredth of that.
+/// New processes join the end of the list, so it is reused only while the list
+/// is the previous one with some entries removed: a new PID, or a reused one
+/// that moved, forces a snapshot. Not seen by this: the last PID of the list
+/// exiting and being reused within one tick; `FULL_REFRESH` bounds that.
+#[derive(Default)]
+pub struct ProcessList {
+    ids: Vec<u32>,
+    list: Vec<(u32, String)>,
+    taken: Option<Duration>,
+}
+
+impl ProcessList {
+    /// `ids` = current PIDs, None when they could not be listed.
+    pub fn update(
+        &mut self,
+        ids: Option<Vec<u32>>,
+        now: Duration,
+        snapshot: impl FnOnce() -> Result<Vec<(u32, String)>, u32>,
+    ) -> Result<&[(u32, String)], u32> {
+        let fresh = self
+            .taken
+            .is_some_and(|at| now.saturating_sub(at) < FULL_REFRESH);
+        match ids {
+            Some(ids) if fresh && only_removed(&self.ids, &ids) => {
+                if ids.len() != self.ids.len() {
+                    let alive: HashSet<u32> = ids.iter().copied().collect();
+                    self.list.retain(|(pid, _)| alive.contains(pid));
+                    self.ids = ids;
+                }
+            }
+            ids => {
+                self.taken = None;
+                self.list = snapshot()?;
+                // Listed before the snapshot: a process started in between
+                // looks new next time, which only costs one more snapshot.
+                self.taken = ids.is_some().then_some(now);
+                self.ids = ids.unwrap_or_default();
+            }
+        }
+        Ok(&self.list)
+    }
+}
+
+/// True when `now` is `before` with zero or more entries removed.
+fn only_removed(before: &[u32], now: &[u32]) -> bool {
+    let mut before = before.iter();
+    now.iter().all(|pid| before.any(|old| old == pid))
+}
 
 /// Result of verifying and changing one process on a single handle.
 #[derive(Debug, Clone)]
@@ -242,7 +297,7 @@ mod win {
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-    use super::{Engine, Event};
+    use super::{Engine, Event, ProcessList};
     use crate::process::WindowsBackend;
 
     /// Manual-reset event that ends the watcher thread at once.
@@ -293,10 +348,12 @@ mod win {
             .spawn(move || {
                 let start = Instant::now();
                 let mut snapshot_error: Option<Instant> = None;
+                let mut processes = ProcessList::default();
                 loop {
-                    match crate::process::snapshot() {
+                    let now = start.elapsed();
+                    match processes.update(crate::process::pids(), now, crate::process::snapshot) {
                         Ok(list) => engine
-                            .tick(&list, start.elapsed(), &mut backend)
+                            .tick(list, now, &mut backend)
                             .into_iter()
                             .for_each(|e| sink(Ok(e))),
                         Err(code) => {
@@ -443,6 +500,53 @@ mod tests {
         fake.outcome = Outcome::Applied;
         run(&mut engine, &mut fake, 2..4);
         assert_eq!(fake.applies.len(), 3);
+    }
+
+    /// Returns (a snapshot was taken, listed PIDs).
+    fn update(processes: &mut ProcessList, ids: &[u32], secs: u64) -> (bool, Vec<u32>) {
+        let mut taken = false;
+        let list = processes
+            .update(Some(ids.to_vec()), Duration::from_secs(secs), || {
+                taken = true;
+                Ok(ids.iter().map(|&pid| (pid, "a.exe".into())).collect())
+            })
+            .expect("list")
+            .iter()
+            .map(|(pid, _)| *pid)
+            .collect();
+        (taken, list)
+    }
+
+    #[test]
+    fn the_snapshot_is_reused_until_a_process_starts() {
+        let mut p = ProcessList::default();
+        assert_eq!(update(&mut p, &[4, 8, 12], 0), (true, vec![4, 8, 12]));
+        assert_eq!(update(&mut p, &[4, 8, 12], 2), (false, vec![4, 8, 12]));
+        // An exit only drops the entry.
+        assert_eq!(update(&mut p, &[4, 12], 4), (false, vec![4, 12]));
+        assert_eq!(update(&mut p, &[4, 12, 16], 6), (true, vec![4, 12, 16]));
+        // PID 4 exited and was reused: it is now at the end.
+        assert!(update(&mut p, &[12, 16, 4], 8).0);
+    }
+
+    #[test]
+    fn a_full_snapshot_is_taken_every_minute_and_after_errors() {
+        let mut p = ProcessList::default();
+        update(&mut p, &[4], 0);
+        assert!(!update(&mut p, &[4], 59).0);
+        assert!(update(&mut p, &[4], 60).0);
+        let failed = p.update(Some(vec![4, 8]), Duration::from_secs(61), || Err(5));
+        assert_eq!(failed.err(), Some(5));
+        assert!(update(&mut p, &[4], 62).0);
+        // Without a PID list every tick takes a snapshot.
+        for secs in 63..65 {
+            let mut taken = false;
+            let _ = p.update(None, Duration::from_secs(secs), || {
+                taken = true;
+                Ok(Vec::new())
+            });
+            assert!(taken);
+        }
     }
 
     #[test]
