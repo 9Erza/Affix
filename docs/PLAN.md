@@ -12,7 +12,7 @@ or with P- and E-cores.
 | Metric | Limit | How to measure |
 |---|---|---|
 | Private memory in the tray | ≤ 5 MB | Task Manager → Details → "Memory (private working set)" after 10 min in the tray with 3 rules |
-| Background CPU | ≈ 0 %, < 1 s CPU time per hour | `(Get-Process affix).TotalProcessorTime` at start and after one hour |
+| Background CPU | ≈ 0 %: < 1 s CPU time per hour on a quiet system, ≤ 8 s per hour while processes keep starting | `(Get-Process affix).TotalProcessorTime` at start and after one hour |
 | `.exe` size | ≤ 1 MB | `target\release\affix.exe` |
 | Start to tray icon | < 100 ms | start-up time in the debug log |
 | Settings window open | ≤ 15 MB, back to the tray budget after closing | as above |
