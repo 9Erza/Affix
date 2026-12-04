@@ -1,7 +1,5 @@
 # Versioning and releases
 
-[**English**](RELEASING.md) · [Polski](RELEASING.pl.md)
-
 ## Rules
 
 - **Semantic Versioning.** `MAJOR.MINOR.PATCH`, pre-releases as `-alpha.N`, `-beta.N`, `-rc.N`.
@@ -22,7 +20,7 @@
 | Where | Check |
 | --- | --- |
 | Every build (`build.rs`) | `version.txt` = `Cargo.toml` |
-| CI on every push (`tools/Check-Repo.ps1`) | Cargo.lock, changelogs EN/PL in sync, newest changelog version = `version.txt`, README badges, every document has a linked Polish twin |
+| CI on every push (`tools/Check-Repo.ps1`) | Cargo.lock, changelogs EN/PL in sync, newest changelog version = `version.txt`, README badges, user documents have a linked Polish twin, contributor documents are English only |
 | Release workflow (tag) | tag = `v` + `version.txt`, release notes EN/PL exist, tests, the `.exe` reports the right version |
 
 ## Making a release (owner)

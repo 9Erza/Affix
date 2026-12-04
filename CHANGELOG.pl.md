@@ -4,7 +4,7 @@
 
 Wszystkie istotne zmiany w Affix. Format według
 [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje według
-[Semantic Versioning](https://semver.org/lang/pl/). Jak powstają wydania: [docs/RELEASING.pl.md](docs/RELEASING.pl.md).
+[Semantic Versioning](https://semver.org/lang/pl/). Jak powstają wydania: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Nieopublikowane]
 

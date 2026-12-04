@@ -50,7 +50,7 @@ To twarde limity: każde wydanie jest z nimi porównywane.
 
 ## Funkcje
 
-> Plan na **v1.0**, aktualny etap jest w [planie](docs/PLAN.pl.md).
+> Plan na **v1.0**, aktualny etap jest w [planie](docs/PLAN.md).
 
 - **Reguły dla programów**: po nazwie pliku (`cs2.exe`) albo z dokładną ścieżką, więc inna kopia nie zostanie ruszona.
 - **Dwa tryby, uczciwie opisane**
@@ -62,7 +62,7 @@ To twarde limity: każde wydanie jest z nimi porównywane.
 - **Samonaprawa**: jeśli gra sama zmieni swoje ustawienia, Affix je przywróci (maksymalnie 5 razy, potem odpuszcza).
 - **Przywracanie jednym kliknięciem**: wstrzymaj Affix albo przywróć wszystkie programy do stanu sprzed zmian.
 - **Angielski i polski**: wybierane automatycznie według Windows, do zmiany w ustawieniach. Możesz też
-  [dodać własny język](docs/LOCALIZATION.pl.md) jednym plikiem.
+  [dodać własny język](docs/LOCALIZATION.md) jednym plikiem.
 - **Wersja przenośna lub zainstalowana**: konfiguracja w `%APPDATA%\Affix` albo obok pliku `.exe` w trybie przenośnym.
 
 Celowo poza zakresem: priorytety, „przyspieszacze FPS”, monitoring sprzętu, usługi w tle, telemetria.
@@ -105,18 +105,20 @@ cd Affix
 cargo build --release   # -> target\release\affix.exe
 ```
 
-Wymagania i kontrole: [docs/BUILDING.pl.md](docs/BUILDING.pl.md). Wydania i wersje:
-[docs/RELEASING.pl.md](docs/RELEASING.pl.md).
+Wymagania i kontrole: [docs/BUILDING.md](docs/BUILDING.md). Wydania i wersje:
+[docs/RELEASING.md](docs/RELEASING.md).
 
 ## Dokumentacja
 
 | | |
 | --- | --- |
 | [Historia zmian](CHANGELOG.pl.md) | Co się zmieniło w każdej wersji |
-| [Plan](docs/PLAN.pl.md) | Założenia, budżet zasobów i etapy |
+| [Plan](docs/PLAN.md) | Założenia, budżet zasobów i etapy |
 | [Bezpieczeństwo](SECURITY.pl.md) | Model bezpieczeństwa, anticheaty, zgłaszanie podatności |
-| [Tłumaczenia](docs/LOCALIZATION.pl.md) | Jak działają języki i jak dodać nowy |
-| [Budowanie](docs/BUILDING.pl.md) · [Wydania](docs/RELEASING.pl.md) | Dla współtwórców |
+| [Tłumaczenia](docs/LOCALIZATION.md) | Jak działają języki i jak dodać nowy |
+| [Budowanie](docs/BUILDING.md) · [Wydania](docs/RELEASING.md) | Dla współtwórców |
+
+Dokumenty dla współtwórców (plan, budowanie, tłumaczenia, wydania) są tylko po angielsku.
 
 Wersja angielska (podstawowa): [README.md](README.md).
 

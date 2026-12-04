@@ -1,7 +1,5 @@
 # Building
 
-[**English**](BUILDING.md) · [Polski](BUILDING.pl.md)
-
 ## One-time setup (Windows 10/11 x64, PowerShell)
 
 ```powershell

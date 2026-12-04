@@ -120,7 +120,8 @@ Prerequisites and checks: [docs/BUILDING.md](docs/BUILDING.md). Releases and ver
 | [Localization](docs/LOCALIZATION.md) | How languages work and how to add one |
 | [Building](docs/BUILDING.md) · [Releasing](docs/RELEASING.md) | For contributors |
 
-Every document is available in Polish — look for the *Polski* link at the top.
+User documents (README, changelog, security, notice, release notes) are also available in Polish — look for
+the *Polski* link at the top. Contributor documents are English only.
 
 ## Related projects
 

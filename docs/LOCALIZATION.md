@@ -1,7 +1,5 @@
 # Localization
 
-[**English**](LOCALIZATION.md) · [Polski](LOCALIZATION.pl.md)
-
 Affix is built in **English and Polish from the first line of UI code**. English is the base and fallback language.
 
 ## How it works

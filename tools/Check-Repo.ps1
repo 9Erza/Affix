@@ -7,7 +7,8 @@
   - CHANGELOG.md / CHANGELOG.pl.md: same released versions, same number of
     [Unreleased] entries, newest released version = version.txt
   - README badges show version.txt
-  - every tracked Markdown document has a Polish twin (*.pl.md) and both link to each other
+  - user documents (README, CHANGELOG, SECURITY, NOTICE, release notes) have a Polish
+    twin (*.pl.md) and both link to each other; all other documents are English only
   - no private agent file (AGENTS*.md, CLAUDE.md, .ai/, .claude/, .codex/, .opencode/) is tracked
   - en and pl locales exist
   - with -Tag: the tag equals "v" + version.txt and release notes exist in both languages
@@ -64,11 +65,13 @@ Check "README badges show version.txt" {
         if ((Read-Text $f) -notmatch [regex]::Escape("img.shields.io/badge/version-$badge-")) { throw "$f badge is not $version" }
     }
 }
-Check "every document has a Polish twin linked both ways" {
+Check "user documents have a Polish twin, other documents are English only" {
     # Only files tracked by git: private agent files are ignored and never checked.
-    $docs = @(git -C $root ls-files -- "*.md" | Where-Object { $_ -notlike "*.pl.md" -and $_ -notlike ".github/*" } |
+    $userDoc = '^((README|CHANGELOG|SECURITY|NOTICE)(\.pl)?\.md$|docs/release-notes/)'
+    $tracked = @(git -C $root ls-files -- "*.md" | Where-Object { $_ -notlike ".github/*" })
+    $bad = @($tracked | Where-Object { $_ -like "*.pl.md" -and $_ -notmatch $userDoc } | ForEach-Object { "${_}: contributor documents are English only" })
+    $docs = @($tracked | Where-Object { $_ -match $userDoc -and $_ -notlike "*.pl.md" } |
         ForEach-Object { Get-Item (Join-Path $root $_) })
-    $bad = @()
     foreach ($d in $docs) {
         $pl = Join-Path $d.DirectoryName ($d.BaseName + ".pl.md")
         if (-not (Test-Path $pl)) { $bad += "$($d.Name): no $($d.BaseName).pl.md"; continue }

@@ -32,6 +32,6 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
-      - name: Repository checks (version, changelogs, EN/PL docs)
+      - name: Repository checks (version, changelogs, user-facing EN/PL docs)
         shell: pwsh
         run: ./tools/Check-Repo.ps1

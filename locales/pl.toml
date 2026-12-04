@@ -1,5 +1,5 @@
 # Teksty interfejsu Affix: polski. Klucze muszą być identyczne jak w en.toml.
-# Zasady: docs/LOCALIZATION.pl.md. Symbole {nazwa} muszą się zgadzać z en.toml.
+# Zasady: docs/LOCALIZATION.md. Symbole {nazwa} muszą się zgadzać z en.toml.
 
 [meta]
 code = "pl"

@@ -1,7 +1,5 @@
 # Affix – design and plan
 
-[**English**](PLAN.md) · [Polski](PLAN.pl.md)
-
 ## 1. Goal
 One thing, done properly: the user assigns logical processors to a program (affinity or CPU Sets), and Affix
 applies it automatically every time that program starts. Out of scope for v1: priorities, EcoQoS,
@@ -88,7 +86,7 @@ autostart (Task Scheduler) is stage 5 and needs the owner's decision.
 | 0 | Environment on the PC, first build | `cargo build --release`, `cargo test` and `Check-Repo.ps1` pass on Windows |
 | 1 | Topology + presets, `affix --topology` | tests with 7800X3D, 7950X3D and Intel 14700K data; output on the owner's PC matches Task Manager |
 | 2 | Engine: `process` + `watcher`, headless `--watch`, `--inspect <pid>` | manual tests 1–7 pass |
-| 3 | Manifest, version resource, icon, tray, single instance, log, i18n wired in | tray budget met and recorded; tray menu in EN and PL |
+| 3 | Manifest, version resource, icon, tray, single instance, log, i18n wired in | tray budget met and recorded; tray menu in English and Polish |
 | 4 | Settings window (Win32) + About | add a rule from the process list or *Browse*, presets, instance statuses, language switch; About shows `about.attribution`, `about.license`, version and links (repo, github.com/9Erza, erza.studio, buymeacoffee.com/9erza); fits Polish text |
 | 5 | Autostart, *Pause* / *Restore all*, portable mode, polish | full budget met, test 8 (CS2) done |
 | 6 | First release `0.1.0` (or `-beta.1`) | third-party license notices in the package, `docs/RELEASING.md` followed; owner publishes |
