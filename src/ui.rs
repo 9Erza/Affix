@@ -1,4 +1,2114 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Settings window: plain Win32 (ListView + core check boxes), created on
-//! demand from the tray menu and destroyed when closed. All text through
-//! i18n; layout must fit the longest translation. Stage 4.
+//! Settings window: plain Win32, created on demand and destroyed on close.
+//!
+//! One window with three pages (rules, program picker, about). After a change
+//! the page is rebuilt from `State`. Controls are standard ones (keyboard and
+//! screen readers work); Affix only draws them, so light and dark look alike
+//! without undocumented theme calls. All text through i18n.
+//!
+//! Two thread-locals: `STATE` (what is edited) and `LOOK` (what drawing needs).
+//! Painting reads only `LOOK`, so it may run while `STATE` is borrowed. No
+//! borrow of `STATE` is held across a modal loop.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontIndirectW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET,
+    DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject,
+    DrawFocusRect, DrawTextW, EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, FrameRect, GetDC,
+    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LOGFONTW, LineTo, MoveToEx,
+    PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
+    ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_DONTADDTORECENT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
+    OFN_NOCHANGEDIR, OPENFILENAMEW,
+};
+use windows::Win32::UI::Controls::{
+    CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED, CDIS_SHOWKEYBOARDCUES,
+    CDRF_DODEFAULT, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, EM_SETSEL, NM_CUSTOMDRAW, NMCUSTOMDRAW,
+    NMHDR, ODS_SELECTED,
+};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, PWSTR, w};
+
+use crate::config::{Config, Mode};
+use crate::editor::{self, CoreKind, Item};
+use crate::i18n::I18n;
+use crate::rules::RuleSet;
+use crate::theme::{self, Palette};
+use crate::topology::{self, Topology};
+use crate::watcher::{Control, Live, LiveState};
+use crate::{VERSION, app, process};
+
+const CLASS: PCWSTR = w!("9Erza.Affix.Settings");
+/// Resource ID of the program icon.
+const ICON_RESOURCE: usize = 1;
+const WM_REBUILD: u32 = WM_APP + 10;
+const WM_BROWSED: u32 = WM_APP + 12;
+const WM_RETHEME: u32 = WM_APP + 11;
+const STATUS_TIMER: usize = 1;
+
+// Control IDs (stable: test scripts use them). 1 = IDOK, 2 = IDCANCEL.
+const ID_SAVE: u16 = 1;
+const ID_CANCEL: u16 = 2;
+const ID_RULES: u16 = 100;
+const ID_ADD_RUNNING: u16 = 101;
+const ID_BROWSE: u16 = 102;
+const ID_REMOVE: u16 = 103;
+const ID_ENABLED: u16 = 110;
+const ID_BIND_PATH: u16 = 111;
+const ID_CPU_SETS: u16 = 120;
+const ID_AFFINITY: u16 = 121;
+const ID_PRESET: u16 = 130;
+const ID_LP: u16 = 200;
+const ID_STATUS: u16 = 300;
+const ID_LANGUAGE: u16 = 400;
+const ID_THEME: u16 = 410; // auto, light, dark
+const ID_ABOUT: u16 = 420;
+const ID_FILTER: u16 = 500;
+const ID_PROGRAMS: u16 = 501;
+const ID_PICK: u16 = 502;
+const ID_LINK: u16 = 600;
+/// Labels have no commands; they only need distinct IDs for their colour.
+const ID_LABEL: u16 = 1000;
+
+const THEMES: [(&str, &str); 3] = [
+    ("auto", "ui.theme_auto"),
+    ("light", "ui.theme_light"),
+    ("dark", "ui.theme_dark"),
+];
+
+const LINKS: [(&str, &str); 4] = [
+    ("ui.link_repo", "https://github.com/9Erza/Affix"),
+    ("ui.link_github", "https://github.com/9Erza"),
+    ("ui.link_site", "https://erza.studio"),
+    ("about.support", "https://buymeacoffee.com/9erza"),
+];
+
+// Logical (96 DPI) sizes.
+const WIDTH: i32 = 900;
+const MIN_HEIGHT: i32 = 600;
+const MARGIN: i32 = 20;
+const LEFT: i32 = 230;
+const RIGHT_X: i32 = MARGIN + LEFT + 20;
+const BAR: i32 = 64;
+/// Width of one core column in the processor grid.
+const CORE_STEP: i32 = 42;
+
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(
+    WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_CLIPCHILDREN.0,
+);
+
+/// What the tray gives the window.
+#[derive(Clone)]
+pub struct Host {
+    /// Told with `reload` when the configuration was saved.
+    pub tray: HWND,
+    pub reload: u32,
+    pub control: Option<Arc<Control>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Rules,
+    Picker,
+    About,
+}
+
+struct State {
+    window: HWND,
+    host: Host,
+    i18n: I18n,
+    /// As on disk.
+    saved: Config,
+    /// The file exists but cannot be used: only "Save" may replace it.
+    broken: bool,
+    items: Vec<Item>,
+    selected: Option<usize>,
+    page: Page,
+    /// (text, is an error)
+    message: Option<(String, bool)>,
+    discard_armed: bool,
+    topology: Topology,
+    windows_dir: String,
+    programs: Vec<(String, Option<String>)>,
+    filter: String,
+    /// Positions in `programs` shown in the list.
+    shown: Vec<usize>,
+    statuses: Vec<String>,
+}
+
+impl State {
+    /// There is something "Save" would write.
+    fn dirty(&self) -> bool {
+        self.broken || editor::rules(&self.items) != self.saved.rules
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Heading,
+    Title,
+    Dim,
+    Warning,
+    Error,
+    Button,
+    Primary,
+    Check,
+    /// A choice in a segmented control.
+    Toggle,
+    /// A logical processor.
+    Cpu,
+    Link,
+}
+
+/// One owner-drawn list row.
+#[derive(Clone, Default)]
+struct Row {
+    main: String,
+    detail: String,
+    dim: bool,
+}
+
+impl Row {
+    fn line(main: &str) -> Self {
+        Self {
+            main: main.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// What screen readers say.
+    fn spoken(&self) -> String {
+        format!("{} {}", self.main, self.detail)
+    }
+}
+
+struct Fonts {
+    normal: HFONT,
+    bold: HFONT,
+    small: HFONT,
+    title: HFONT,
+}
+
+/// Everything painting needs.
+struct Look {
+    palette: Palette,
+    window_brush: HBRUSH,
+    surface_brush: HBRUSH,
+    dpi: u32,
+    fonts: Fonts,
+    kinds: RefCell<HashMap<u16, Kind>>,
+    /// Small second line of a processor button.
+    marks: RefCell<HashMap<u16, String>>,
+    lists: RefCell<HashMap<u16, Vec<Row>>>,
+    /// Boxes (physical pixels) painted on the background.
+    frames: RefCell<Vec<RECT>>,
+}
+
+impl Look {
+    fn new(palette: Palette, dpi: u32) -> Rc<Self> {
+        let mut metrics = NONCLIENTMETRICSW {
+            cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `metrics` is writable and its size is set.
+        let _ = unsafe {
+            SystemParametersInfoForDpi(
+                SPI_GETNONCLIENTMETRICS.0,
+                metrics.cbSize,
+                Some((&raw mut metrics).cast()),
+                0,
+                dpi,
+            )
+        };
+        let base = metrics.lfMessageFont;
+        let font = |points: i32, weight: u32| {
+            let logical = LOGFONTW {
+                lfHeight: -(points * dpi as i32 / 72),
+                lfWidth: 0,
+                lfWeight: weight as i32,
+                lfCharSet: DEFAULT_CHARSET,
+                ..base
+            };
+            // SAFETY: a complete structure.
+            unsafe { CreateFontIndirectW(&logical) }
+        };
+        // SAFETY: plain colour values.
+        let brush = |color: COLORREF| unsafe { CreateSolidBrush(color) };
+        Rc::new(Self {
+            palette,
+            window_brush: brush(palette.window),
+            surface_brush: brush(palette.surface),
+            dpi,
+            fonts: Fonts {
+                normal: font(9, FW_NORMAL.0),
+                bold: font(9, FW_SEMIBOLD.0),
+                small: font(7, FW_NORMAL.0),
+                title: font(13, FW_SEMIBOLD.0),
+            },
+            kinds: RefCell::default(),
+            marks: RefCell::default(),
+            lists: RefCell::default(),
+            frames: RefCell::default(),
+        })
+    }
+
+    fn px(&self, logical: i32) -> i32 {
+        logical * self.dpi as i32 / 96
+    }
+
+    fn font(&self, kind: Kind) -> HFONT {
+        match kind {
+            Kind::Title => self.fonts.title,
+            Kind::Heading => self.fonts.bold,
+            _ => self.fonts.normal,
+        }
+    }
+
+    /// Width of `text` in logical pixels.
+    fn measure(&self, window: HWND, text: &str, font: HFONT) -> i32 {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let mut size = SIZE::default();
+        // SAFETY: our window; the DC is released below, `size` is writable.
+        unsafe {
+            let dc = GetDC(Some(window));
+            let old = SelectObject(dc, font.into());
+            let _ = GetTextExtentPoint32W(dc, &text, &mut size);
+            SelectObject(dc, old);
+            ReleaseDC(Some(window), dc);
+        }
+        size.cx * 96 / self.dpi as i32 + 1
+    }
+
+    fn wrapped_height(&self, window: HWND, text: &str, width: i32) -> i32 {
+        let mut text: Vec<u16> = text.encode_utf16().collect();
+        let mut rect = RECT {
+            right: width,
+            ..RECT::default()
+        };
+        // SAFETY: our window; the DC is released below, `rect` is writable.
+        unsafe {
+            let dc = GetDC(Some(window));
+            let old = SelectObject(dc, self.fonts.normal.into());
+            let flags = DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
+            DrawTextW(dc, &mut text, &mut rect, flags);
+            SelectObject(dc, old);
+            ReleaseDC(Some(window), dc);
+        }
+        rect.bottom * 96 / self.dpi as i32 + 2
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        let objects: [HGDIOBJ; 6] = [
+            self.window_brush.into(),
+            self.surface_brush.into(),
+            self.fonts.normal.into(),
+            self.fonts.bold.into(),
+            self.fonts.small.into(),
+            self.fonts.title.into(),
+        ];
+        for object in objects {
+            // SAFETY: owned by this value and no longer selected anywhere.
+            let _ = unsafe { DeleteObject(object) };
+        }
+    }
+}
+
+/// A file picker process is running, and what it answered.
+static BROWSING: AtomicBool = AtomicBool::new(false);
+static BROWSED: Mutex<Option<String>> = Mutex::new(None);
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static LOOK: RefCell<Option<Rc<Look>>> = const { RefCell::new(None) };
+    static WINDOW: Cell<isize> = const { Cell::new(0) };
+}
+
+fn look() -> Option<Rc<Look>> {
+    LOOK.with(|l| l.try_borrow().ok().and_then(|l| l.clone()))
+}
+
+/// Runs `f` on the state; None when closed or already in use (a notification
+/// sent while the page is being built).
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.as_mut().map(f)))
+}
+
+fn current() -> Option<HWND> {
+    let raw = WINDOW.with(Cell::get);
+    (raw != 0).then_some(HWND(raw as *mut _))
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+fn send(window: HWND, message: u32, w: usize, l: isize) -> isize {
+    // SAFETY: every caller passes values, or pointers that live for the call.
+    unsafe { SendMessageW(window, message, Some(WPARAM(w)), Some(LPARAM(l))) }.0
+}
+
+fn send_text(window: HWND, message: u32, text: &str) {
+    let text = wide(text);
+    send(window, message, 0, text.as_ptr() as isize);
+}
+
+fn post(window: HWND, message: u32) {
+    // SAFETY: a message without pointers.
+    let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) };
+}
+
+fn item(window: HWND, id: u16) -> Option<HWND> {
+    // SAFETY: our own window.
+    unsafe { GetDlgItem(Some(window), i32::from(id)) }.ok()
+}
+
+fn window_text(window: HWND) -> String {
+    let mut buffer = [0u16; 260];
+    // SAFETY: the slice carries its own length.
+    let len = unsafe { GetWindowTextW(window, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..len.max(0) as usize])
+}
+
+fn invalidate(window: HWND) {
+    // SAFETY: our own control.
+    let _ = unsafe { InvalidateRect(Some(window), None, true) };
+}
+
+// ---------------------------------------------------------------- opening
+
+/// Shows the window, creating it when needed. Err = Windows error code.
+pub fn open(host: Host) -> Result<(), String> {
+    if let Some(window) = current() {
+        // SAFETY: our own window.
+        unsafe {
+            let _ = ShowWindow(window, SW_RESTORE);
+            let _ = SetForegroundWindow(window);
+        }
+        return Ok(());
+    }
+    let error = |e: windows::core::Error| format!("0x{:08X}", e.code().0);
+    // SAFETY: the handle of the running program.
+    let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }.map_err(error)?.into();
+    let icon = |metric| {
+        // SAFETY: no pointers.
+        let size = unsafe { GetSystemMetrics(metric) };
+        // SAFETY: an integer resource ID passed as a pointer.
+        unsafe {
+            LoadImageW(
+                Some(instance),
+                PCWSTR(ICON_RESOURCE as *const u16),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_SHARED,
+            )
+        }
+        .map_or_else(|_| HICON::default(), |h| HICON(h.0))
+    };
+    let class = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(window_proc),
+        hInstance: instance,
+        // SAFETY: a stock cursor.
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.map_err(error)?,
+        hIcon: icon(SM_CXICON),
+        hIconSm: icon(SM_CXSMICON),
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    // SAFETY: a complete structure. Failure here means "already registered".
+    unsafe { RegisterClassExW(&class) };
+
+    let (config, broken, problem) = match app::load_config() {
+        Ok(config) => (config, false, None),
+        Err(app::LoadError::Missing(_)) => (Config::default(), false, None),
+        Err(e) => (Config::default(), true, Some(e)),
+    };
+    let i18n = app::language(&config.settings.language).0;
+    let title = wide(i18n.t("ui.title"));
+    // SAFETY: a registered class and a NUL-terminated title.
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_CONTROLPARENT,
+            CLASS,
+            PCWSTR(title.as_ptr()),
+            STYLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+    .map_err(error)?;
+    WINDOW.with(|w| w.set(window.0 as isize));
+
+    let mut message = problem.map(|e| (e.message(&i18n), true));
+    let topology = topology::read().unwrap_or_else(|e| {
+        let code = error(e);
+        message = Some((i18n.t_args("error.topology", &[("code", &code)]), true));
+        Topology::default()
+    });
+    let items = editor::items(&config.rules);
+    let mut state = State {
+        window,
+        host,
+        selected: (!items.is_empty()).then_some(0),
+        items,
+        i18n,
+        saved: config,
+        broken,
+        page: Page::Rules,
+        message,
+        discard_armed: false,
+        topology,
+        windows_dir: process::windows_dir().unwrap_or_default(),
+        programs: Vec::new(),
+        filter: String::new(),
+        shown: Vec::new(),
+        statuses: Vec::new(),
+    };
+    if let Some(control) = &state.host.control {
+        control.publish(true);
+    }
+    restyle(window, &state.saved.settings.theme);
+    state.statuses = statuses(&state);
+    STATE.with(|s| *s.borrow_mut() = Some(state));
+    with_state(|s| {
+        render(s);
+        center(s.window);
+    });
+    // SAFETY: our own window.
+    unsafe {
+        let _ = ShowWindow(window, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(window);
+        SetTimer(Some(window), STATUS_TIMER, 1000, None);
+    }
+    Ok(())
+}
+
+/// Closes the window if it is open.
+pub fn close() {
+    if let Some(window) = current() {
+        // SAFETY: our own window.
+        let _ = unsafe { DestroyWindow(window) };
+    }
+}
+
+/// Keyboard navigation; true when the message was the window's.
+pub fn dialog_message(message: &MSG) -> bool {
+    // SAFETY: our window and a message just received.
+    current().is_some_and(|w| unsafe { IsDialogMessageW(w, message) }.as_bool())
+}
+
+fn center(window: HWND) {
+    let mut own = RECT::default();
+    let mut work = RECT::default();
+    // SAFETY: both rectangles are writable.
+    unsafe {
+        let _ = GetWindowRect(window, &mut own);
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&raw mut work).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    let x = work.left + (work.right - work.left - (own.right - own.left)) / 2;
+    let y = work.top + (work.bottom - work.top - (own.bottom - own.top)) / 2;
+    // SAFETY: our own window.
+    let _ = unsafe {
+        SetWindowPos(
+            window,
+            None,
+            x.max(work.left),
+            y.max(work.top),
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER,
+        )
+    };
+}
+
+/// New colours and fonts (theme or DPI change). The page must be rebuilt.
+fn restyle(window: HWND, setting: &str) {
+    let palette = theme::palette(setting);
+    // SAFETY: our own window.
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+    theme::title_bar(window, palette.dark);
+    let fresh = Look::new(palette, dpi);
+    // The old fonts stay alive until the controls using them are gone.
+    let old = LOOK.with(|l| l.borrow_mut().replace(fresh));
+    destroy_children(window);
+    drop(old);
+}
+
+fn destroy_children(window: HWND) {
+    // SAFETY: our window; each child is destroyed once.
+    while let Ok(child) = unsafe { GetWindow(window, GW_CHILD) } {
+        // SAFETY: as above.
+        if unsafe { DestroyWindow(child) }.is_err() {
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- building
+
+/// (x, y, width, height) in logical pixels.
+type Place = (i32, i32, i32, i32);
+
+struct Builder<'a> {
+    window: HWND,
+    look: &'a Look,
+    labels: u16,
+    /// Client width of the rules page and of its right column.
+    total: i32,
+    right: i32,
+    /// The screen is too low for the roomy layout.
+    compact: bool,
+}
+
+impl Builder<'_> {
+    fn control(
+        &self,
+        class: PCWSTR,
+        text: &str,
+        style: u32,
+        id: u16,
+        kind: Kind,
+        (x, y, w, h): Place,
+    ) -> HWND {
+        self.look.kinds.borrow_mut().insert(id, kind);
+        let text = wide(text);
+        let px = |v| self.look.px(v);
+        // SAFETY: a system class, a NUL-terminated text and our own parent.
+        let control = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                PCWSTR(text.as_ptr()),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+                px(x),
+                px(y),
+                px(w),
+                px(h),
+                Some(self.window),
+                Some(HMENU(usize::from(id) as *mut _)),
+                None,
+                None,
+            )
+        }
+        .unwrap_or_default();
+        send(control, WM_SETFONT, self.look.font(kind).0 as usize, 0);
+        control
+    }
+
+    /// One line, or several when the box is taller than a line.
+    fn label(&mut self, text: &str, kind: Kind, place: Place) {
+        self.labels += 1;
+        // SS_NOPREFIX; SS_PATHELLIPSIS for single dim lines holding paths.
+        let path = kind == Kind::Dim && text.contains('\\');
+        // SS_EDITCONTROL: a long path wraps inside the word.
+        let style = 0x80 | if path { 0x8000 } else { 0x2000 };
+        self.control(w!("STATIC"), text, style, self.labels, kind, place);
+    }
+
+    /// Height of `text` wrapped to `width`, in logical pixels.
+    fn wrapped_height(&self, text: &str, width: i32) -> i32 {
+        self.look
+            .wrapped_height(self.window, text, self.look.px(width))
+    }
+
+    fn width(&self, text: &str) -> i32 {
+        self.look.measure(self.window, text, self.look.fonts.normal)
+    }
+
+    /// Width of a button holding `text`.
+    fn button_width(&self, text: &str) -> i32 {
+        (self.width(text) + 28).max(80)
+    }
+
+    fn button(&self, text: &str, id: u16, kind: Kind, x: i32, y: i32, w: i32) -> HWND {
+        let style = BS_PUSHBUTTON as u32 | WS_TABSTOP.0;
+        self.control(w!("BUTTON"), text, style, id, kind, (x, y, w, 30))
+    }
+
+    /// Returns the width used.
+    fn check(&self, text: &str, id: u16, on: bool, x: i32, y: i32) -> i32 {
+        let w = self.width(text) + 30;
+        let style = BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0;
+        let control = self.control(w!("BUTTON"), text, style, id, Kind::Check, (x, y, w, 22));
+        send(control, BM_SETCHECK, usize::from(on), 0);
+        w
+    }
+
+    /// A button that stays down; `style` adds grouping.
+    fn toggle(&self, text: &str, id: u16, kind: Kind, style: u32, on: bool, place: Place) {
+        let style = style | BS_PUSHLIKE as u32;
+        let control = self.control(w!("BUTTON"), text, style, id, kind, place);
+        send(control, BM_SETCHECK, usize::from(on), 0);
+    }
+
+    /// Equal radio segments side by side; returns the x after the last one.
+    fn segments(&self, entries: &[(u16, &str)], active: usize, x: i32, y: i32) -> i32 {
+        let w = entries.iter().map(|e| self.width(e.1)).max().unwrap_or(0) + 28;
+        for (n, &(id, text)) in entries.iter().enumerate() {
+            let group = if n == 0 { WS_GROUP.0 | WS_TABSTOP.0 } else { 0 };
+            let place = (x + n as i32 * (w - 1), y, w, 30);
+            let style = BS_AUTORADIOBUTTON as u32 | group;
+            self.toggle(text, id, Kind::Toggle, style, n == active, place);
+        }
+        x + entries.len() as i32 * (w - 1)
+    }
+
+    /// An owner-drawn list inside a painted frame.
+    fn list(&self, id: u16, rows: Vec<Row>, row: i32, extra: u32, place: Place) -> HWND {
+        let (x, y, w, h) = place;
+        self.frame(place);
+        let style = (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT)
+            as u32
+            | WS_VSCROLL.0
+            | WS_GROUP.0
+            | extra;
+        let list = self.control(
+            w!("LISTBOX"),
+            "",
+            style,
+            id,
+            Kind::Text,
+            (x + 1, y + 1, w - 2, h - 2),
+        );
+        send(list, LB_SETITEMHEIGHT, 0, self.look.px(row) as isize);
+        fill_list(self.look, list, id, rows);
+        list
+    }
+
+    fn frame(&self, (x, y, w, h): Place) {
+        let px = |v| self.look.px(v);
+        self.look.frames.borrow_mut().push(RECT {
+            left: px(x),
+            top: px(y),
+            right: px(x + w),
+            bottom: px(y + h),
+        });
+    }
+}
+
+fn fill_list(look: &Look, list: HWND, id: u16, rows: Vec<Row>) {
+    let texts: Vec<String> = rows.iter().map(Row::spoken).collect();
+    look.lists.borrow_mut().insert(id, rows);
+    send(list, LB_RESETCONTENT, 0, 0);
+    for text in texts {
+        send_text(list, LB_ADDSTRING, &text);
+    }
+}
+
+/// Destroys every control and builds the current page again.
+fn render(s: &mut State) {
+    let Some(look) = look() else { return };
+    let window = s.window;
+    // SAFETY: no pointers; only used to put the focus back.
+    let focused = unsafe { GetFocus() };
+    // SAFETY: a window handle, possibly null.
+    let focus_id = unsafe { GetDlgCtrlID(focused) };
+    let top = |id| item(window, id).map_or(0, |l| send(l, LB_GETTOPINDEX, 0, 0));
+    let scroll = [(ID_RULES, top(ID_RULES)), (ID_PROGRAMS, top(ID_PROGRAMS))];
+
+    send(window, WM_SETREDRAW, 0, 0);
+    destroy_children(window);
+    clear(&look);
+    let title = wide(s.i18n.t("ui.title"));
+    // SAFETY: NUL-terminated.
+    let _ = unsafe { SetWindowTextW(window, PCWSTR(title.as_ptr())) };
+
+    let (room_w, room_h) = room(window, &look);
+    let total = match s.page {
+        // Wide enough for the longest row of cores, if the screen allows.
+        Page::Rules => {
+            let cores = editor::grid(&s.topology)
+                .iter()
+                .map(|g| g.cores.len() as i32)
+                .max()
+                .unwrap_or(0);
+            (RIGHT_X + MARGIN + cores * CORE_STEP).clamp(WIDTH, room_w.max(WIDTH))
+        }
+        Page::Picker | Page::About => WIDTH,
+    };
+    let mut compact = false;
+    let height = loop {
+        let mut page = Builder {
+            window,
+            look: &look,
+            labels: ID_LABEL,
+            total,
+            right: total - MARGIN - RIGHT_X,
+            compact,
+        };
+        let height = match s.page {
+            Page::Rules => rules_page(s, &mut page),
+            Page::Picker => picker_page(s, &mut page),
+            Page::About => about_page(s, &mut page),
+        };
+        if height <= room_h || compact || s.page != Page::Rules {
+            break height;
+        }
+        compact = true;
+        destroy_children(window);
+        clear(&look);
+    };
+    resize(window, &look, total, height);
+    keep_on_screen(window);
+
+    for (id, index) in scroll {
+        if let Some(list) = item(window, id) {
+            send(list, LB_SETTOPINDEX, index.max(0) as usize, 0);
+        }
+    }
+    send(window, WM_SETREDRAW, 1, 0);
+    // SAFETY: our own window.
+    let _ = unsafe {
+        RedrawWindow(
+            Some(window),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
+        )
+    };
+    let target = u16::try_from(focus_id)
+        .ok()
+        .filter(|_| !(s.page == Page::Picker && focus_id < i32::from(ID_FILTER)))
+        .and_then(|id| item(window, id))
+        .or_else(|| {
+            let first = match s.page {
+                Page::Rules if s.items.is_empty() => ID_ADD_RUNNING,
+                Page::Rules => ID_RULES,
+                Page::Picker => ID_FILTER,
+                Page::About => ID_CANCEL,
+            };
+            item(window, first)
+        });
+    // SAFETY: a child of our window.
+    let _ = unsafe { SetFocus(target) };
+}
+
+fn clear(look: &Look) {
+    look.kinds.borrow_mut().clear();
+    look.marks.borrow_mut().clear();
+    look.lists.borrow_mut().clear();
+    look.frames.borrow_mut().clear();
+}
+
+/// The work area of the window's monitor.
+fn work_area(window: HWND) -> RECT {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: our window; `info` is writable and its size is set.
+    let _ = unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        )
+    };
+    info.rcWork
+}
+
+/// The largest client size that fits the screen, in logical pixels.
+fn room(window: HWND, look: &Look) -> (i32, i32) {
+    let work = work_area(window);
+    let mut frame = RECT::default();
+    // SAFETY: `frame` is writable.
+    let _ =
+        unsafe { AdjustWindowRectExForDpi(&mut frame, STYLE, false, WINDOW_EX_STYLE(0), look.dpi) };
+    let logical = |v: i32| v * 96 / look.dpi as i32;
+    (
+        logical(work.right - work.left - (frame.right - frame.left)),
+        logical(work.bottom - work.top - (frame.bottom - frame.top)),
+    )
+}
+
+/// Moves a window that grew back inside the screen.
+fn keep_on_screen(window: HWND) {
+    let work = work_area(window);
+    let mut own = RECT::default();
+    // SAFETY: `own` is writable.
+    let _ = unsafe { GetWindowRect(window, &mut own) };
+    let x = own
+        .left
+        .min(work.right - (own.right - own.left))
+        .max(work.left);
+    let y = own
+        .top
+        .min(work.bottom - (own.bottom - own.top))
+        .max(work.top);
+    if (x, y) != (own.left, own.top) {
+        // SAFETY: our own window.
+        let _ = unsafe { SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER) };
+    }
+}
+
+fn resize(window: HWND, look: &Look, width: i32, height: i32) {
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: look.px(width),
+        bottom: look.px(height),
+    };
+    // SAFETY: `rect` is writable.
+    let _ =
+        unsafe { AdjustWindowRectExForDpi(&mut rect, STYLE, false, WINDOW_EX_STYLE(0), look.dpi) };
+    // SAFETY: our own window.
+    let _ = unsafe {
+        SetWindowPos(
+            window,
+            None,
+            0,
+            0,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
+fn rule_row(s: &State, item: &Item) -> Row {
+    let mode = match item.rule.mode {
+        Mode::Affinity => "mode.affinity",
+        Mode::CpuSets => "mode.cpu_sets",
+    };
+    // The short name: without the explanation in brackets.
+    let mode = s.i18n.t(mode).split(" (").next().unwrap_or_default();
+    let mut detail = format!("{mode} · LP {}", topology::ranges(&item.rule.cpus));
+    if !item.rule.enabled {
+        detail = format!("{} · {detail}", s.i18n.t("ui.rule_off"));
+    }
+    Row {
+        main: item.rule.exe.clone(),
+        detail,
+        dim: !item.rule.enabled,
+    }
+}
+
+/// Returns the client height needed.
+fn rules_page(s: &State, p: &mut Builder) -> i32 {
+    let t = |key| s.i18n.t(key);
+    let x = RIGHT_X;
+    let mut y = MARGIN;
+
+    // Right column first: it decides the height.
+    if let Some(item) = s.selected.and_then(|n| s.items.get(n)) {
+        p.label(&item.rule.exe, Kind::Title, (x, y - 4, p.right, 28));
+        y += 26;
+        let path = item.path.as_deref().unwrap_or(t("ui.any_path"));
+        p.label(path, Kind::Dim, (x, y, p.right, 18));
+        y += 26;
+        let used = p.check(t("ui.enabled"), ID_ENABLED, item.rule.enabled, x, y);
+        if item.path.is_some() {
+            let bound = item.rule.path.is_some();
+            p.check(t("ui.bind_path"), ID_BIND_PATH, bound, x + used + 20, y);
+        }
+        y += 34;
+
+        p.label(t("ui.mode"), Kind::Heading, (x, y, p.right, 18));
+        y += 22;
+        let modes = [
+            (ID_CPU_SETS, t("mode.cpu_sets")),
+            (ID_AFFINITY, t("mode.affinity")),
+        ];
+        let active = usize::from(item.rule.mode == Mode::Affinity);
+        p.segments(&modes, active, x, y);
+        y += 36;
+        let hint = match item.rule.mode {
+            Mode::CpuSets => "ui.hint_cpu_sets",
+            Mode::Affinity => "ui.hint_affinity",
+        };
+        if p.compact {
+            y -= 2;
+        } else {
+            p.label(t(hint), Kind::Dim, (x, y, p.right, 18));
+            y += 28;
+        }
+
+        p.label(t("ui.processors"), Kind::Heading, (x, y, p.right, 18));
+        y += 22;
+        if s.topology.multi_group() {
+            p.label(
+                t("topology.multi_group"),
+                Kind::Warning,
+                (x, y, p.right, 34),
+            );
+            y += 40;
+        } else {
+            y = presets(s, p, x, y);
+            y = cpu_grid(s, p, item, x, y);
+        }
+
+        p.label(t("ui.instances"), Kind::Heading, (x, y, p.right, 18));
+        y += 22;
+        let rows = s.statuses.iter().map(|l| Row::line(l)).collect();
+        let h = if p.compact { 24 } else { 62 };
+        let place = (x, y, p.right, h);
+        p.list(ID_STATUS, rows, 20, LBS_NOSEL as u32, place);
+        y += h + 8;
+    } else {
+        p.label(t("ui.no_rules"), Kind::Dim, (x, y + 22, p.right, 40));
+        y += 70;
+    }
+    match &s.message {
+        Some((text, error)) => {
+            let h = p.wrapped_height(text, p.right).clamp(20, 90);
+            let kind = if *error { Kind::Error } else { Kind::Text };
+            p.label(text, kind, (x, y, p.right, h));
+            y += h;
+        }
+        None => y += 20,
+    }
+    let height = (y + BAR + 8).max(MIN_HEIGHT);
+
+    // Left column.
+    p.label(t("ui.rules"), Kind::Heading, (MARGIN, MARGIN, LEFT, 18));
+    let buttons = height - BAR - 3 * 36 - 8;
+    let rows = s.items.iter().map(|i| rule_row(s, i)).collect();
+    let place = (MARGIN, MARGIN + 22, LEFT, buttons - MARGIN - 32);
+    let list = p.list(ID_RULES, rows, 42, WS_TABSTOP.0, place);
+    if let Some(n) = s.selected {
+        send(list, LB_SETCURSEL, n, 0);
+    }
+    let left = [
+        ("ui.add_running", ID_ADD_RUNNING),
+        ("ui.browse", ID_BROWSE),
+        ("ui.remove", ID_REMOVE),
+    ];
+    for (n, (key, id)) in left.into_iter().enumerate() {
+        let button = p.button(
+            t(key),
+            id,
+            Kind::Button,
+            MARGIN,
+            buttons + n as i32 * 36,
+            LEFT,
+        );
+        if id == ID_REMOVE {
+            // SAFETY: our own control.
+            let _ = unsafe { EnableWindow(button, s.selected.is_some()) };
+        }
+    }
+
+    bottom_bar(s, p, height);
+    height
+}
+
+fn presets(s: &State, p: &Builder, x: i32, mut y: i32) -> i32 {
+    let mut at = x;
+    for (n, preset) in s.topology.presets().iter().enumerate() {
+        let text = preset.id.label(&s.i18n);
+        let w = p.width(&text) + 22;
+        if at > x && at + w > x + p.right {
+            at = x;
+            y += 34;
+        }
+        p.button(&text, ID_PRESET + n as u16, Kind::Button, at, y, w);
+        at += w + 6;
+    }
+    y + 40
+}
+
+/// Processor buttons, one column per core, grouped by L3; groups sit side by
+/// side while they fit.
+fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, top: i32) -> i32 {
+    const CELL: i32 = 38;
+    const ROW: i32 = 40;
+    let groups = editor::grid(&s.topology);
+    let hybrid = groups
+        .iter()
+        .flat_map(|g| &g.cores)
+        .any(|c| c.kind.is_some());
+    let per_line = (p.right + CORE_STEP - CELL) / CORE_STEP;
+    let (mut left, mut y, mut line_height) = (x, top, 0);
+    for group in &groups {
+        let heading = match group.l3 {
+            Some(n) => s.i18n.t_args(
+                "ui.l3",
+                &[
+                    ("index", &n.to_string()),
+                    ("size", &group.size_mb.to_string()),
+                ],
+            ),
+            None => s.i18n.t("ui.l3_unknown").to_owned(),
+        };
+        let columns = (group.cores.len() as i32).min(per_line).max(1);
+        let width = (columns * CORE_STEP - (CORE_STEP - CELL)).max(p.width(&heading) + 4);
+        if left > x && left + width > x + p.right {
+            left = x;
+            y += line_height + 4;
+            line_height = 0;
+        }
+        p.label(&heading, Kind::Text, (left, y, width, 18));
+        let mut core_top = y + 20;
+        for line in group.cores.chunks(per_line as usize) {
+            let threads = line.iter().map(|c| c.lps.len()).max().unwrap_or(1) as i32;
+            for (n, core) in line.iter().enumerate() {
+                let cx = left + n as i32 * CORE_STEP;
+                let mut name = s
+                    .i18n
+                    .t_args("ui.core", &[("number", &core.number.to_string())]);
+                if hybrid {
+                    name.push_str(match core.kind {
+                        Some(CoreKind::Performance) => " P",
+                        Some(CoreKind::Efficiency) => " E",
+                        None => "",
+                    });
+                }
+                p.label(&name, Kind::Dim, (cx, core_top, CORE_STEP, 16));
+                for (thread, &lp) in core.lps.iter().enumerate() {
+                    let id = ID_LP + lp as u16;
+                    if thread > 0 {
+                        let mark = s.i18n.t("ui.mark_smt").to_owned();
+                        p.look.marks.borrow_mut().insert(id, mark);
+                    }
+                    let on = item.rule.cpus.contains(&lp);
+                    let place = (cx, core_top + 17 + thread as i32 * ROW, CELL, ROW - 3);
+                    let group = if thread == 0 { WS_GROUP.0 } else { 0 };
+                    let style = BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0 | group;
+                    p.toggle(&lp.to_string(), id, Kind::Cpu, style, on, place);
+                }
+            }
+            core_top += 17 + threads * ROW + 2;
+        }
+        line_height = line_height.max(core_top - y);
+        left += width + 22;
+    }
+    y += line_height + 4;
+
+    let legend = if hybrid {
+        "ui.legend_hybrid"
+    } else {
+        "ui.legend"
+    };
+    if !p.compact {
+        p.label(s.i18n.t(legend), Kind::Dim, (x, y, p.right, 18));
+        y += 22;
+    }
+    let cores = editor::physical_cores(&s.topology, &item.rule.cpus);
+    let selected = if item.rule.cpus.is_empty() {
+        s.i18n.t("ui.selected_none").to_owned()
+    } else {
+        s.i18n.t_args(
+            "ui.selected",
+            &[
+                ("cpus", &topology::ranges(&item.rule.cpus)),
+                ("cores", &cores.to_string()),
+            ],
+        )
+    };
+    p.label(&selected, Kind::Text, (x, y, p.right, 18));
+    y += 20;
+    // SECURITY.md 4.
+    if cores < 2 && !item.rule.cpus.is_empty() {
+        p.label(s.i18n.t("ui.few_cores"), Kind::Warning, (x, y, p.right, 18));
+        y += 20;
+    }
+    y + 10
+}
+
+fn bottom_bar(s: &State, p: &mut Builder, height: i32) {
+    let t = |key| s.i18n.t(key);
+    let y = height - BAR + 17;
+    p.frame((0, height - BAR, p.total, 1));
+    let mut x = MARGIN;
+
+    let language = t("ui.language");
+    let w = p.width(language) + 4;
+    p.label(language, Kind::Text, (x, y + 6, w, 18));
+    x += w + 6;
+    let style = (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32
+        | WS_VSCROLL.0
+        | WS_TABSTOP.0
+        | WS_GROUP.0;
+    let place = (x, y + 1, 140, 300);
+    let combo = p.control(w!("COMBOBOX"), "", style, ID_LANGUAGE, Kind::Text, place);
+    let mut languages = vec![("auto", t("ui.language_auto"))];
+    languages.extend(s.i18n.languages());
+    p.look.lists.borrow_mut().insert(
+        ID_LANGUAGE,
+        languages.iter().map(|(_, name)| Row::line(name)).collect(),
+    );
+    for (_, name) in &languages {
+        send_text(combo, CB_ADDSTRING, name);
+    }
+    let chosen = languages
+        .iter()
+        .position(|(code, _)| code.eq_ignore_ascii_case(&s.saved.settings.language))
+        .unwrap_or(0);
+    send(combo, CB_SETCURSEL, chosen, 0);
+    // The closed box (-1) and the rows of the list.
+    send(combo, CB_SETITEMHEIGHT, usize::MAX, p.look.px(22) as isize);
+    send(combo, CB_SETITEMHEIGHT, 0, p.look.px(22) as isize);
+    // SAFETY: our control; the callback is a plain function.
+    let _ = unsafe { SetWindowSubclass(combo, Some(combo_proc), 1, 0) };
+    x += 140 + 22;
+
+    let theme = t("ui.theme");
+    let w = p.width(theme) + 4;
+    p.label(theme, Kind::Text, (x, y + 6, w, 18));
+    x += w + 6;
+    let active = THEMES
+        .iter()
+        .position(|(v, _)| *v == s.saved.settings.theme)
+        .unwrap_or(0);
+    let entries: Vec<(u16, &str)> = THEMES
+        .iter()
+        .enumerate()
+        .map(|(n, (_, key))| (ID_THEME + n as u16, t(key)))
+        .collect();
+    p.segments(&entries, active, x, y);
+
+    // Placed from the right edge, created left to right (the Tab order).
+    let mut right = p.total - MARGIN;
+    let mut places = Vec::new();
+    for (key, id, kind) in [
+        ("ui.save", ID_SAVE, Kind::Primary),
+        ("ui.close", ID_CANCEL, Kind::Button),
+        ("ui.about", ID_ABOUT, Kind::Button),
+    ] {
+        let w = p.button_width(t(key));
+        right -= w;
+        places.push((key, id, kind, right, w));
+        right -= 8;
+    }
+    for (key, id, kind, x, w) in places.into_iter().rev() {
+        let button = p.button(t(key), id, kind, x, y, w);
+        if id == ID_SAVE {
+            let enabled = s.dirty() && !s.topology.multi_group();
+            // SAFETY: our own control.
+            let _ = unsafe { EnableWindow(button, enabled) };
+        }
+    }
+}
+
+fn filtered(s: &State) -> Vec<usize> {
+    let wanted = s.filter.to_lowercase();
+    s.programs
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, path))| {
+            name.to_lowercase().contains(&wanted)
+                || path
+                    .as_deref()
+                    .is_some_and(|p| p.to_lowercase().contains(&wanted))
+        })
+        .map(|(n, _)| n)
+        .collect()
+}
+
+fn program_rows(s: &State) -> Vec<Row> {
+    s.shown
+        .iter()
+        .filter_map(|&n| s.programs.get(n))
+        .map(|(name, path)| Row {
+            main: name.clone(),
+            detail: path
+                .clone()
+                .unwrap_or_else(|| s.i18n.t("ui.path_unknown").to_owned()),
+            dim: false,
+        })
+        .collect()
+}
+
+fn picker_page(s: &mut State, p: &mut Builder) -> i32 {
+    s.shown = filtered(s);
+    let t = |key| s.i18n.t(key);
+    let height = MIN_HEIGHT;
+    let w = WIDTH - 2 * MARGIN;
+    p.label(t("ui.pick_title"), Kind::Title, (MARGIN, MARGIN - 4, w, 28));
+    p.label(t("ui.pick_hint"), Kind::Dim, (MARGIN, MARGIN + 28, w, 18));
+    p.frame((MARGIN, MARGIN + 54, w, 30));
+    let filter = p.control(
+        w!("EDIT"),
+        &s.filter,
+        ES_AUTOHSCROLL as u32 | WS_TABSTOP.0,
+        ID_FILTER,
+        Kind::Text,
+        (MARGIN + 8, MARGIN + 61, w - 16, 18),
+    );
+    let end = s.filter.encode_utf16().count();
+    send(filter, EM_SETSEL, end, end as isize);
+    let top = MARGIN + 92;
+    let place = (MARGIN, top, w, height - BAR - top - 12);
+    let list = p.list(ID_PROGRAMS, program_rows(s), 42, WS_TABSTOP.0, place);
+    send(list, LB_SETCURSEL, 0, 0);
+    p.frame((0, height - BAR, WIDTH, 1));
+    let y = height - BAR + 17;
+    let back = p.button_width(t("ui.back"));
+    let add = p.button_width(t("ui.pick_add"));
+    let x = WIDTH - MARGIN - back - 8 - add;
+    p.button(t("ui.pick_add"), ID_PICK, Kind::Primary, x, y, add);
+    p.button(t("ui.back"), ID_CANCEL, Kind::Button, x + add + 8, y, back);
+    height
+}
+
+fn about_page(s: &State, p: &mut Builder) -> i32 {
+    let t = |key| s.i18n.t(key);
+    let height = MIN_HEIGHT;
+    let (x, w) = (MARGIN + 40, WIDTH - 2 * (MARGIN + 40));
+    p.label(t("app.name"), Kind::Title, (x, 48, w, 28));
+    p.label(t("app.tagline"), Kind::Text, (x, 80, w, 20));
+    let version = s.i18n.t_args("ui.version", &[("version", VERSION)]);
+    p.label(&version, Kind::Dim, (x, 104, w, 20));
+    p.label(t("about.attribution"), Kind::Text, (x, 148, w, 38));
+    p.label(t("about.license"), Kind::Text, (x, 196, w, 38));
+    let mut at = x;
+    for (n, (key, _)) in LINKS.iter().enumerate() {
+        let width = p.button_width(t(key));
+        p.button(t(key), ID_LINK + n as u16, Kind::Link, at, 252, width);
+        at += width + 8;
+    }
+    p.frame((0, height - BAR, WIDTH, 1));
+    let back = p.button_width(t("ui.back"));
+    let x = WIDTH - MARGIN - back;
+    p.button(
+        t("ui.back"),
+        ID_CANCEL,
+        Kind::Button,
+        x,
+        height - BAR + 17,
+        back,
+    );
+    height
+}
+
+// ---------------------------------------------------------------- actions
+
+fn statuses(s: &State) -> Vec<String> {
+    let none = || vec![s.i18n.t("ui.no_instances").to_owned()];
+    let Some(control) = &s.host.control else {
+        return none();
+    };
+    if control.paused() {
+        return vec![s.i18n.t("ui.paused").to_owned()];
+    }
+    let Some(item) = s.selected.and_then(|n| s.items.get(n)) else {
+        return Vec::new();
+    };
+    let wanted = crate::safety::normalize_exe(&item.rule.exe);
+    let lines: Vec<String> = control
+        .live()
+        .into_iter()
+        .filter(|l| crate::safety::normalize_exe(&l.exe) == wanted)
+        .map(|l| status_line(&s.i18n, &l))
+        .collect();
+    if lines.is_empty() { none() } else { lines }
+}
+
+fn status_line(i18n: &I18n, live: &Live) -> String {
+    let status = match &live.state {
+        LiveState::Status(outcome) => outcome.status(i18n),
+        LiveState::Fighting => i18n.t("status.fighting").to_owned(),
+        LiveState::Restored => i18n.t("status.restored").to_owned(),
+    };
+    i18n.t_args(
+        "ui.instance",
+        &[("pid", &live.pid.to_string()), ("status", &status)],
+    )
+}
+
+fn refresh_statuses() {
+    with_state(|s| {
+        if s.page != Page::Rules {
+            return;
+        }
+        let fresh = statuses(s);
+        if fresh == s.statuses {
+            return;
+        }
+        s.statuses = fresh;
+        let (Some(look), Some(list)) = (look(), item(s.window, ID_STATUS)) else {
+            return;
+        };
+        let rows = s.statuses.iter().map(|l| Row::line(l)).collect();
+        fill_list(&look, list, ID_STATUS, rows);
+        invalidate(list);
+    });
+}
+
+fn add_program(s: &mut State, name: &str, path: Option<&str>) {
+    s.page = Page::Rules;
+    if let Some(problem) = editor::refused(name, path, &s.windows_dir) {
+        let text = s.i18n.t_args(
+            "ui.refused",
+            &[("exe", name), ("problem", s.i18n.t(problem.key()))],
+        );
+        s.message = Some((text, true));
+        return;
+    }
+    let all: Vec<u32> = s.topology.cpus.iter().map(|c| c.index).collect();
+    s.selected = Some(editor::add(&mut s.items, name, path, &all));
+    s.message = None;
+    s.statuses = statuses(s);
+}
+
+fn save(s: &mut State) {
+    let rules = editor::rules(&s.items);
+    let processors: Vec<(u32, u32)> = s
+        .topology
+        .cpus
+        .iter()
+        .map(|c| (c.index, c.cpu_set_id))
+        .collect();
+    // The same checks as the watcher's (SECURITY.md 3 and 4).
+    let (_, errors) = RuleSet::compile(&rules, &processors, &s.windows_dir);
+    if s.windows_dir.is_empty() || !errors.is_empty() {
+        let mut lines: Vec<String> = errors
+            .iter()
+            .map(|e| app::rule_error_line(&s.i18n, e))
+            .collect();
+        if s.windows_dir.is_empty() {
+            lines.push(s.i18n.t_args("error.topology", &[("code", "windir")]));
+        }
+        s.selected = errors.first().map(|e| e.number - 1).or(s.selected);
+        s.message = Some((lines.join("\n"), true));
+        return;
+    }
+    let mut config = s.saved.clone();
+    config.rules = rules;
+    s.message = Some(match app::save_config(&config) {
+        Ok(()) => {
+            s.saved = config;
+            s.broken = false;
+            post(s.host.tray, s.host.reload);
+            (s.i18n.t("ui.saved").to_owned(), false)
+        }
+        Err(detail) => (
+            s.i18n.t_args("ui.save_failed", &[("detail", &detail)]),
+            true,
+        ),
+    });
+}
+
+/// Language and theme take effect at once; unsaved rules stay unsaved.
+fn save_settings(s: &mut State) {
+    // A damaged file is only replaced by an explicit "Save".
+    if s.broken {
+        return;
+    }
+    match app::save_config(&s.saved) {
+        Ok(()) => post(s.host.tray, s.host.reload),
+        Err(detail) => {
+            let text = s.i18n.t_args("ui.save_failed", &[("detail", &detail)]);
+            s.message = Some((text, true));
+        }
+    }
+}
+
+/// `affix --browse <window>`: the Windows file picker in a process of its own,
+/// because the shell libraries it loads would stay in the tray's memory.
+/// Prints the chosen path. Returns the exit code.
+pub fn browse_process(owner: Option<&str>) -> i32 {
+    use std::io::Write as _;
+
+    let owner = owner.and_then(|v| v.parse::<isize>().ok()).unwrap_or(0);
+    let setting = app::load_config().map_or_else(|_| "auto".into(), |c| c.settings.language);
+    let i18n = app::language(&setting).0;
+    let picked = browse(
+        HWND(owner as *mut _),
+        i18n.t("ui.browse_title"),
+        i18n.t("ui.browse_filter"),
+    );
+    match picked {
+        Some(path) => i32::from(write!(std::io::stdout(), "{path}").is_err()),
+        None => 1,
+    }
+}
+
+/// Runs the picker without blocking this thread (the picker disables our
+/// window from the other process); the answer arrives as `WM_BROWSED`.
+fn start_browse(window: HWND) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    if BROWSING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let raw = window.0 as isize;
+    let child = std::env::current_exe().and_then(|exe| {
+        Command::new(exe)
+            .args(["--browse", &raw.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+    });
+    let child = child.inspect_err(|_| BROWSING.store(false, Ordering::SeqCst))?;
+    // SAFETY: no pointers. Failure only means no focus change.
+    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+    std::thread::Builder::new()
+        .name("browse".into())
+        .spawn(move || {
+            let path = child
+                .wait_with_output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok());
+            *BROWSED.lock().unwrap_or_else(PoisonError::into_inner) = path;
+            BROWSING.store(false, Ordering::SeqCst);
+            // Harmless if the window is gone by now.
+            post(HWND(raw as *mut _), WM_BROWSED);
+        })
+        .map(|_| ())
+        .inspect_err(|_| BROWSING.store(false, Ordering::SeqCst))
+}
+
+/// The Windows file picker; runs its own message loop.
+fn browse(window: HWND, title: &str, filter: &str) -> Option<String> {
+    let mut file = vec![0u16; 32_768];
+    let title = wide(title);
+    let filter: Vec<u16> = format!("{filter}\0*.exe\0\0").encode_utf16().collect();
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: window,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_EXPLORER
+            | OFN_FILEMUSTEXIST
+            | OFN_HIDEREADONLY
+            | OFN_NOCHANGEDIR
+            | OFN_DONTADDTORECENT,
+        ..Default::default()
+    };
+    // SAFETY: every buffer outlives the call and their lengths are right.
+    if !unsafe { GetOpenFileNameW(&mut dialog) }.as_bool() {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0)?;
+    Some(String::from_utf16_lossy(&file[..len]))
+}
+
+fn open_link(window: HWND, url: &str) {
+    let url = wide(url);
+    // SAFETY: NUL-terminated strings; opens the default browser.
+    unsafe {
+        ShellExecuteW(
+            Some(window),
+            w!("open"),
+            PCWSTR(url.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
+fn command(window: HWND, id: u16, code: u32) {
+    let mut destroy = false;
+    let rebuild = with_state(|s| {
+        // Labels send STN_ and lists LBN_ notifications; only clicks disarm.
+        if id != ID_CANCEL && code == BN_CLICKED {
+            s.discard_armed = false;
+        }
+        match (id, code) {
+            (ID_RULES, LBN_SELCHANGE) => {
+                let n = item(window, ID_RULES).map_or(-1, |l| send(l, LB_GETCURSEL, 0, 0));
+                s.selected = usize::try_from(n).ok().filter(|&n| n < s.items.len());
+                s.message = None;
+                s.statuses = statuses(s);
+                true
+            }
+            (ID_FILTER, EN_CHANGE) => {
+                s.filter = item(window, ID_FILTER).map_or_else(String::new, window_text);
+                s.shown = filtered(s);
+                if let (Some(look), Some(list)) = (look(), item(window, ID_PROGRAMS)) {
+                    fill_list(&look, list, ID_PROGRAMS, program_rows(s));
+                    send(list, LB_SETCURSEL, 0, 0);
+                    invalidate(list);
+                }
+                false
+            }
+            (ID_PROGRAMS, LBN_DBLCLK) | (ID_PICK, BN_CLICKED) => pick(s),
+            // Enter on the picker.
+            (ID_SAVE, BN_CLICKED) if s.page == Page::Picker => pick(s),
+            // Enter reaches here even while the button is disabled.
+            (ID_SAVE, BN_CLICKED) if s.page == Page::Rules => {
+                if !s.dirty() || s.topology.multi_group() {
+                    return false;
+                }
+                save(s);
+                true
+            }
+            (ID_CANCEL, BN_CLICKED) => {
+                if s.page != Page::Rules {
+                    s.page = Page::Rules;
+                    s.programs = Vec::new();
+                    true
+                } else if editor::rules(&s.items) != s.saved.rules && !s.discard_armed {
+                    s.discard_armed = true;
+                    s.message = Some((s.i18n.t("ui.unsaved").to_owned(), true));
+                    true
+                } else {
+                    destroy = true;
+                    false
+                }
+            }
+            (ID_BROWSE, BN_CLICKED) => match start_browse(window) {
+                Ok(()) => false,
+                Err(e) => {
+                    let detail = e.to_string();
+                    let text = s.i18n.t_args("ui.browse_failed", &[("detail", &detail)]);
+                    s.message = Some((text, true));
+                    true
+                }
+            },
+            (ID_ADD_RUNNING, BN_CLICKED) => {
+                s.programs = process::programs(&s.windows_dir);
+                s.filter.clear();
+                s.page = Page::Picker;
+                true
+            }
+            (ID_REMOVE, BN_CLICKED) => {
+                if let Some(n) = s.selected.filter(|&n| n < s.items.len()) {
+                    s.items.remove(n);
+                    s.selected = (!s.items.is_empty()).then(|| n.min(s.items.len() - 1));
+                    s.message = None;
+                    s.statuses = statuses(s);
+                }
+                true
+            }
+            (ID_ABOUT, BN_CLICKED) => {
+                s.page = Page::About;
+                true
+            }
+            (ID_LANGUAGE, CBN_SELCHANGE) => {
+                let n = item(window, ID_LANGUAGE).map_or(0, |c| send(c, CB_GETCURSEL, 0, 0));
+                // Row 0 is "Automatic".
+                let code = usize::try_from(n - 1)
+                    .ok()
+                    .and_then(|n| s.i18n.languages().get(n).map(|l| l.0.to_owned()))
+                    .unwrap_or_else(|| "auto".into());
+                s.i18n = app::language(&code).0;
+                s.saved.settings.language = code;
+                s.message = None;
+                s.statuses = statuses(s);
+                save_settings(s);
+                true
+            }
+            (id, BN_CLICKED) if (ID_THEME..ID_THEME + 3).contains(&id) => {
+                let value = THEMES[usize::from(id - ID_THEME)].0;
+                if s.saved.settings.theme == value {
+                    return false;
+                }
+                s.saved.settings.theme = value.into();
+                save_settings(s);
+                post(window, WM_RETHEME);
+                false
+            }
+            (id, BN_CLICKED) if (ID_LINK..ID_LINK + 4).contains(&id) => {
+                open_link(window, LINKS[usize::from(id - ID_LINK)].1);
+                false
+            }
+            (id, BN_CLICKED) => edit(s, window, id),
+            _ => false,
+        }
+    });
+    if destroy {
+        // SAFETY: our own window; the state is no longer borrowed.
+        let _ = unsafe { DestroyWindow(window) };
+    } else if rebuild == Some(true) {
+        // Not now: the control that sent this would be destroyed.
+        post(window, WM_REBUILD);
+    }
+}
+
+fn pick(s: &mut State) -> bool {
+    let n = item(s.window, ID_PROGRAMS).map_or(-1, |l| send(l, LB_GETCURSEL, 0, 0));
+    let chosen = usize::try_from(n)
+        .ok()
+        .and_then(|n| s.shown.get(n))
+        .and_then(|&n| s.programs.get(n))
+        .cloned();
+    let Some((name, path)) = chosen else {
+        return false;
+    };
+    add_program(s, &name, path.as_deref());
+    s.programs = Vec::new();
+    true
+}
+
+/// Controls that change the selected rule.
+fn edit(s: &mut State, window: HWND, id: u16) -> bool {
+    let checked = item(window, id).is_some_and(|c| send(c, BM_GETCHECK, 0, 0) == 1);
+    let presets = s.topology.presets();
+    let Some(rule) = s.selected.and_then(|n| s.items.get_mut(n)) else {
+        return false;
+    };
+    match id {
+        ID_ENABLED => rule.rule.enabled = checked,
+        ID_BIND_PATH => rule.bind_path(checked),
+        ID_CPU_SETS => rule.rule.mode = Mode::CpuSets,
+        ID_AFFINITY => rule.rule.mode = Mode::Affinity,
+        id if (ID_PRESET..ID_LP).contains(&id) => match presets.get(usize::from(id - ID_PRESET)) {
+            Some(preset) => rule.rule.cpus = preset.cpus.clone(),
+            None => return false,
+        },
+        id if (ID_LP..ID_LP + 64).contains(&id) => rule.toggle(u32::from(id - ID_LP)),
+        _ => return false,
+    }
+    s.message = None;
+    true
+}
+
+// ---------------------------------------------------------------- drawing
+
+fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
+    // SAFETY: a brush created, used and deleted here.
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        FillRect(dc, rect, brush);
+        let _ = DeleteObject(brush.into());
+    }
+}
+
+fn border(dc: HDC, rect: &RECT, color: COLORREF) {
+    // SAFETY: as above.
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        FrameRect(dc, rect, brush);
+        let _ = DeleteObject(brush.into());
+    }
+}
+
+fn text(
+    dc: HDC,
+    value: &str,
+    mut rect: RECT,
+    font: HFONT,
+    color: COLORREF,
+    flags: DRAW_TEXT_FORMAT,
+) {
+    let mut value: Vec<u16> = value.encode_utf16().collect();
+    // SAFETY: a valid DC; the buffer is not modified without DT_MODIFYSTRING.
+    unsafe {
+        let old = SelectObject(dc, font.into());
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, color);
+        DrawTextW(dc, &mut value, &mut rect, flags | DT_NOPREFIX);
+        SelectObject(dc, old);
+    }
+}
+
+/// Lines through `points` with a pen `width` wide.
+fn stroke(dc: HDC, points: &[(i32, i32)], width: i32, color: COLORREF) {
+    // SAFETY: a pen created, selected out and deleted here.
+    unsafe {
+        let pen = CreatePen(PS_SOLID, width, color);
+        let old = SelectObject(dc, pen.into());
+        if let Some(&(x, y)) = points.first() {
+            let _ = MoveToEx(dc, x, y, None);
+        }
+        for &(x, y) in points.iter().skip(1) {
+            let _ = LineTo(dc, x, y);
+        }
+        SelectObject(dc, old);
+        let _ = DeleteObject(pen.into());
+    }
+}
+
+fn draw_button(look: &Look, draw: &NMCUSTOMDRAW) {
+    let c = &look.palette;
+    let control = draw.hdr.hwndFrom;
+    let id = u16::try_from(draw.hdr.idFrom).unwrap_or(0);
+    let kind = look
+        .kinds
+        .borrow()
+        .get(&id)
+        .copied()
+        .unwrap_or(Kind::Button);
+    let (dc, mut rect) = (draw.hdc, draw.rc);
+    let has = |flag: windows::Win32::UI::Controls::NMCUSTOMDRAW_DRAW_STATE_FLAGS| {
+        draw.uItemState.0 & flag.0 != 0
+    };
+    let (hot, down, off) = (has(CDIS_HOT), has(CDIS_SELECTED), has(CDIS_DISABLED));
+    let on = send(control, BM_GETCHECK, 0, 0) == 1;
+    let label = window_text(control);
+    let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+
+    fill(dc, &rect, c.window);
+    if kind == Kind::Check {
+        let side = look.px(16);
+        let top = rect.top + (rect.bottom - rect.top - side) / 2;
+        let square = RECT {
+            left: rect.left,
+            top,
+            right: rect.left + side,
+            bottom: top + side,
+        };
+        let back = match (on, hot) {
+            (true, _) => c.accent,
+            (false, true) => c.hover,
+            (false, false) => c.surface,
+        };
+        fill(dc, &square, back);
+        border(dc, &square, if on { c.accent } else { c.dim });
+        if on {
+            let p = |x: i32, y: i32| (square.left + side * x / 16, square.top + side * y / 16);
+            stroke(dc, &[p(3, 8), p(6, 11), p(13, 4)], look.px(2), c.on_accent);
+        }
+        let words = RECT {
+            left: square.right + look.px(8),
+            ..rect
+        };
+        let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
+        text(dc, &label, words, look.fonts.normal, c.text, flags);
+    } else {
+        let accent = !off && (kind == Kind::Primary || (on && kind == Kind::Cpu));
+        let (back, fore, line) = if accent {
+            let back = if hot { c.accent_hover } else { c.accent };
+            (back, c.on_accent, back)
+        } else if on && kind == Kind::Toggle {
+            (c.pressed, c.text, c.accent)
+        } else {
+            let back = match (off, down, hot) {
+                (true, ..) => c.window,
+                (_, true, _) => c.pressed,
+                (_, _, true) => c.hover,
+                _ => c.surface,
+            };
+            let fore = match (off, kind) {
+                (true, _) => c.dim,
+                (_, Kind::Link) => c.accent,
+                _ => c.text,
+            };
+            (back, fore, c.border)
+        };
+        fill(dc, &rect, back);
+        border(dc, &rect, line);
+        if on && kind == Kind::Toggle {
+            // The chosen segment is marked by shape too, not only by colour.
+            let mark = RECT {
+                top: rect.bottom - look.px(3),
+                ..rect
+            };
+            fill(dc, &mark, c.accent);
+        }
+        if kind == Kind::Cpu {
+            let mark = look.marks.borrow().get(&id).cloned().unwrap_or_default();
+            if mark.is_empty() {
+                text(dc, &label, rect, look.fonts.bold, fore, center);
+            } else {
+                let middle = rect.top + (rect.bottom - rect.top) * 3 / 5;
+                let upper = RECT {
+                    bottom: middle,
+                    ..rect
+                };
+                let lower = RECT {
+                    top: middle - look.px(2),
+                    ..rect
+                };
+                let small = if on && !off { fore } else { c.dim };
+                text(dc, &label, upper, look.fonts.bold, fore, center);
+                text(dc, &mark, lower, look.fonts.small, small, center);
+            }
+        } else {
+            text(dc, &label, rect, look.fonts.normal, fore, center);
+        }
+    }
+    if has(CDIS_FOCUS) && has(CDIS_SHOWKEYBOARDCUES) {
+        let inset = look.px(3);
+        rect.left += inset;
+        rect.top += inset;
+        rect.right -= inset;
+        rect.bottom -= inset;
+        // SAFETY: a valid DC; the colours set what the dotted line XORs.
+        unsafe {
+            SetTextColor(dc, c.text);
+            SetBkColor(dc, c.window);
+            let _ = DrawFocusRect(dc, &rect);
+        }
+    }
+}
+
+/// A row of a list box or of the language combo box.
+fn draw_row(look: &Look, draw: &DRAWITEMSTRUCT) {
+    let c = &look.palette;
+    let id = u16::try_from(draw.CtlID).unwrap_or(0);
+    let selected = draw.itemState.0 & ODS_SELECTED.0 != 0 && id != ID_STATUS;
+    let (dc, rect) = (draw.hDC, draw.rcItem);
+    fill(dc, &rect, if selected { c.pressed } else { c.surface });
+    let lists = look.lists.borrow();
+    let Some(row) = lists
+        .get(&id)
+        .and_then(|rows| rows.get(draw.itemID as usize))
+    else {
+        return;
+    };
+    if selected {
+        let bar = RECT {
+            right: rect.left + look.px(3),
+            ..rect
+        };
+        fill(dc, &bar, c.accent);
+    }
+    let inner = RECT {
+        left: rect.left + look.px(10),
+        right: rect.right - look.px(6),
+        ..rect
+    };
+    let single = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    let fore = if row.dim { c.dim } else { c.text };
+    if row.detail.is_empty() {
+        text(dc, &row.main, inner, look.fonts.normal, fore, single);
+        return;
+    }
+    let middle = (rect.top + rect.bottom) / 2;
+    let upper = RECT {
+        top: rect.top + look.px(2),
+        bottom: middle + look.px(1),
+        ..inner
+    };
+    let lower = RECT {
+        top: middle,
+        bottom: rect.bottom - look.px(2),
+        ..inner
+    };
+    text(dc, &row.main, upper, look.fonts.bold, fore, single);
+    let trim = if id == ID_PROGRAMS {
+        DT_PATH_ELLIPSIS
+    } else {
+        DT_END_ELLIPSIS
+    };
+    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | trim;
+    text(dc, &row.detail, lower, look.fonts.normal, c.dim, flags);
+}
+
+/// The closed combo box, which Windows cannot draw dark by documented means.
+unsafe extern "system" fn combo_proc(
+    combo: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_PAINT
+        && let Some(look) = look()
+    {
+        let c = &look.palette;
+        let mut paint = PAINTSTRUCT::default();
+        // SAFETY: inside WM_PAINT of this window.
+        let dc = unsafe { BeginPaint(combo, &mut paint) };
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is writable.
+        let _ = unsafe { GetClientRect(combo, &mut rect) };
+        // SAFETY: no pointers.
+        let focused = unsafe { GetFocus() } == combo;
+        fill(dc, &rect, c.surface);
+        border(dc, &rect, if focused { c.accent } else { c.border });
+        let n = send(combo, CB_GETCURSEL, 0, 0);
+        let name = look
+            .lists
+            .borrow()
+            .get(&ID_LANGUAGE)
+            .and_then(|rows| usize::try_from(n).ok().and_then(|n| rows.get(n)))
+            .map_or_else(String::new, |r| r.main.clone());
+        let words = RECT {
+            left: rect.left + look.px(10),
+            right: rect.right - look.px(24),
+            ..rect
+        };
+        let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+        text(dc, &name, words, look.fonts.normal, c.text, flags);
+        let (x, y) = (rect.right - look.px(14), (rect.top + rect.bottom) / 2);
+        let d = look.px(4);
+        let arrow = [
+            (x - d, y - d / 2),
+            (x, y + d / 2),
+            (x + d + 1, y - d / 2 - 1),
+        ];
+        stroke(dc, &arrow, look.px(1).max(1), c.text);
+        // SAFETY: matches BeginPaint.
+        let _ = unsafe { EndPaint(combo, &paint) };
+        return LRESULT(0);
+    }
+    // SAFETY: the arguments are passed on unchanged.
+    unsafe { DefSubclassProc(combo, message, w, l) }
+}
+
+fn control_colors(look: &Look, dc: HDC, control: HWND, surface: bool) -> LRESULT {
+    let c = &look.palette;
+    // SAFETY: a window handle from the message.
+    let id = u16::try_from(unsafe { GetDlgCtrlID(control) }).unwrap_or(0);
+    let color = match look.kinds.borrow().get(&id) {
+        Some(Kind::Dim) => c.dim,
+        Some(Kind::Warning) => c.warning,
+        Some(Kind::Error) => c.error,
+        _ => c.text,
+    };
+    let (back, brush) = if surface {
+        (c.surface, look.surface_brush)
+    } else {
+        (c.window, look.window_brush)
+    };
+    // SAFETY: the DC of the message.
+    unsafe {
+        SetTextColor(dc, color);
+        SetBkColor(dc, back);
+    }
+    LRESULT(brush.0 as isize)
+}
+
+fn background(look: &Look, window: HWND, dc: HDC) {
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is writable.
+    let _ = unsafe { GetClientRect(window, &mut rect) };
+    fill(dc, &rect, look.palette.window);
+    for frame in look.frames.borrow().iter() {
+        // A one-pixel frame is a separator line.
+        if frame.bottom - frame.top <= look.px(1) {
+            fill(dc, frame, look.palette.border);
+        } else {
+            fill(dc, frame, look.palette.surface);
+            border(dc, frame, look.palette.border);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- messages
+
+fn closed() {
+    WINDOW.with(|w| w.set(0));
+    let state = STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.take()));
+    if let Some(control) = state.as_ref().and_then(|s| s.host.control.as_ref()) {
+        control.publish(false);
+    }
+}
+
+fn handle(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    match message {
+        WM_COMMAND => {
+            let id = (w.0 & 0xFFFF) as u16;
+            command(window, id, ((w.0 >> 16) & 0xFFFF) as u32);
+        }
+        WM_NOTIFY => {
+            // SAFETY: WM_NOTIFY carries a pointer to at least an NMHDR.
+            let header = unsafe { &*(l.0 as *const NMHDR) };
+            if header.code != NM_CUSTOMDRAW {
+                return None;
+            }
+            // SAFETY: only our buttons send custom draw, with this structure.
+            let draw = unsafe { &*(l.0 as *const NMCUSTOMDRAW) };
+            if draw.dwDrawStage != CDDS_PREPAINT {
+                return Some(LRESULT(CDRF_DODEFAULT as isize));
+            }
+            draw_button(&*look()?, draw);
+            return Some(LRESULT(CDRF_SKIPDEFAULT as isize));
+        }
+        WM_DRAWITEM => {
+            // SAFETY: WM_DRAWITEM carries a pointer to this structure.
+            let draw = unsafe { &*(l.0 as *const DRAWITEMSTRUCT) };
+            draw_row(&*look()?, draw);
+            return Some(LRESULT(1));
+        }
+        WM_ERASEBKGND => {
+            background(&*look()?, window, HDC(w.0 as *mut _));
+            return Some(LRESULT(1));
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let control = HWND(l.0 as *mut _);
+            let dc = HDC(w.0 as *mut _);
+            return Some(control_colors(&*look()?, dc, control, false));
+        }
+        WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
+            let control = HWND(l.0 as *mut _);
+            let dc = HDC(w.0 as *mut _);
+            return Some(control_colors(&*look()?, dc, control, true));
+        }
+        WM_TIMER if w.0 == STATUS_TIMER => refresh_statuses(),
+        WM_BROWSED => {
+            let path = BROWSED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(path) = path {
+                with_state(|s| {
+                    add_program(s, crate::rules::file_name(&path), Some(&path));
+                    render(s);
+                });
+            }
+        }
+        WM_REBUILD => {
+            with_state(render);
+        }
+        WM_DPICHANGED => {
+            // SAFETY: WM_DPICHANGED carries the suggested rectangle.
+            let rect = unsafe { *(l.0 as *const RECT) };
+            // SAFETY: our own window.
+            let _ = unsafe {
+                SetWindowPos(
+                    window,
+                    None,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            with_state(|s| {
+                restyle(window, &s.saved.settings.theme);
+                render(s);
+            });
+        }
+        // The theme was chosen here, or Windows switched light/dark or contrast.
+        WM_RETHEME | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            with_state(|s| {
+                let now = theme::palette(&s.saved.settings.theme);
+                let old = look().map(|l| (l.palette.window, l.palette.text));
+                if old != Some((now.window, now.text)) {
+                    restyle(window, &s.saved.settings.theme);
+                }
+                render(s);
+            });
+        }
+        WM_CLOSE => command(window, ID_CANCEL, BN_CLICKED),
+        WM_DESTROY => closed(),
+        // Sent after the children are gone: fonts and brushes can go.
+        WM_NCDESTROY => {
+            LOOK.with(|l| *l.borrow_mut() = None);
+            return None;
+        }
+        _ => return None,
+    }
+    Some(LRESULT(0))
+}
+
+unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match handle(window, message, w, l) {
+        Some(result) => result,
+        // SAFETY: the arguments are passed on unchanged.
+        None => unsafe { DefWindowProcW(window, message, w, l) },
+    }
+}

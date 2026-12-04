@@ -10,6 +10,7 @@ All notable changes to Affix are documented here. The format follows
 
 ### Added
 
+- Settings window: rules for running programs or a chosen `.exe`, processor grid with presets, live statuses, language and light/dark theme, About; new program icon.
 - Project skeleton: Rust crate, safety rules, configuration format, pure-logic tests.
 - English and Polish from day one: embedded `locales/*.toml`, user locale files, automatic language selection.
 - Version control: `version.txt` as the single source of truth, build-time version guard,

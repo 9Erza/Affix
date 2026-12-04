@@ -11,15 +11,20 @@
 #[cfg(windows)]
 mod app;
 mod config;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod editor;
 mod i18n;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod log;
 mod process;
 mod rules;
 mod safety;
+#[cfg(windows)]
+mod theme;
 mod topology;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
 mod ui;
 mod watcher;
 
@@ -44,6 +49,12 @@ fn main() {
         }
         if let Some(position) = args.iter().position(|a| a == "--inspect") {
             std::process::exit(cli::inspect(args.get(position + 1).map(String::as_str)));
+        }
+        // Used by the settings window only.
+        if let Some(position) = args.iter().position(|a| a == "--browse") {
+            std::process::exit(ui::browse_process(
+                args.get(position + 1).map(String::as_str),
+            ));
         }
         std::process::exit(tray::run());
     }

@@ -87,6 +87,60 @@ pub fn load_config() -> Result<Config, LoadError> {
     Config::parse(&text).map_err(|e| LoadError::Invalid(file, e.message().to_owned()))
 }
 
+/// Saves atomically: `.tmp`, then `ReplaceFileW`; the previous file stays as
+/// `.bak`. A previous file that cannot be parsed is also kept aside.
+/// Err = detail for the user.
+pub fn save_config(config: &Config) -> Result<(), String> {
+    let file = config_file().ok_or("APPDATA")?;
+    let text = config.to_toml().map_err(|e| e.to_string())?;
+    let io = |e: std::io::Error| e.to_string();
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(io)?;
+    }
+    if let Ok(old) = std::fs::read(&file)
+        && std::str::from_utf8(&old).map_or(true, |t| Config::parse(t).is_err())
+    {
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let broken = file.with_extension(format!("toml.broken-{seconds}"));
+        std::fs::write(broken, old).map_err(io)?;
+    }
+    let temp = file.with_extension("toml.tmp");
+    {
+        use std::io::Write as _;
+        let mut out = std::fs::File::create(&temp).map_err(io)?;
+        out.write_all(text.as_bytes()).map_err(io)?;
+        out.sync_all().map_err(io)?;
+    }
+    if file.exists() {
+        replace(&file, &temp, &file.with_extension("toml.bak"))
+    } else {
+        std::fs::rename(&temp, &file).map_err(io)
+    }
+}
+
+fn replace(file: &Path, with: &Path, backup: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
+    use windows::core::PCWSTR;
+
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
+    let (file, with, backup) = (wide(file), wide(with), wide(backup));
+    // SAFETY: three NUL-terminated paths that outlive the call.
+    unsafe {
+        ReplaceFileW(
+            PCWSTR(file.as_ptr()),
+            PCWSTR(with.as_ptr()),
+            PCWSTR(backup.as_ptr()),
+            REPLACE_FILE_FLAGS(0),
+            None,
+            None,
+        )
+    }
+    .map_err(|e| e.to_string())
+}
+
 pub struct Compiled {
     pub rules: RuleSet,
     pub errors: Vec<RuleError>,

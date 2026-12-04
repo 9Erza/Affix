@@ -6,7 +6,7 @@
 //! The window is a hidden top-level one, not a message-only one: only a
 //! top-level window hears "TaskbarCreated" after Explorer restarts.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -35,17 +35,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::config::{Config, Rule};
 use crate::i18n::I18n;
 use crate::log::Log;
 use crate::process::WindowsBackend;
 use crate::watcher::{self, Command, Control, Engine, Event};
-use crate::{VERSION, app};
+use crate::{VERSION, app, ui};
 
 const MUTEX_NAME: PCWSTR = w!("Local\\9Erza.Affix");
 const CLASS_NAME: PCWSTR = w!("9Erza.Affix.Tray");
 /// A second start asks the first instance for its settings with this message.
 const SHOW_SETTINGS: PCWSTR = w!("9Erza.Affix.ShowSettings");
 
+/// The settings window saved the configuration.
+const WM_RELOAD: u32 = WM_APP + 2;
 /// Callback message of the tray icon.
 const WM_TRAY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
@@ -58,21 +61,27 @@ const CMD_PAUSE: usize = 2;
 const CMD_RESTORE: usize = 3;
 const CMD_QUIT: usize = 4;
 
-struct Watcher {
-    control: Arc<Control>,
-    /// Taken once, to join it on "Quit".
-    thread: Cell<Option<JoinHandle<()>>>,
-}
-
-struct Tray {
+/// What the configuration says now.
+struct Active {
     i18n: I18n,
-    log: Arc<Log>,
-    icon: HICON,
     /// Rules in use.
     rules: usize,
     /// The configuration could not be used.
     broken: bool,
-    watcher: Option<Watcher>,
+    /// As in the file, with the interval: a change reloads the watcher.
+    source: (Vec<Rule>, Duration),
+}
+
+struct Tray {
+    log: Arc<Log>,
+    icon: HICON,
+    /// None when Windows refused the events: no watching at all.
+    control: Option<Arc<Control>>,
+    /// Started with the first usable rule; taken to join it on "Quit".
+    thread: Cell<Option<JoinHandle<()>>>,
+    watching: Cell<bool>,
+    /// Never borrowed across a call that can send a message.
+    active: RefCell<Active>,
     paused: Cell<bool>,
     show_settings: u32,
     taskbar_created: u32,
@@ -212,14 +221,19 @@ impl Tray {
         }
     }
 
+    fn text(&self, key: &str) -> String {
+        self.active.borrow().i18n.t(key).to_owned()
+    }
+
     fn tooltip(&self) -> String {
-        if self.broken {
-            self.i18n.t("tray.tooltip_error").to_owned()
+        let active = self.active.borrow();
+        if active.broken {
+            active.i18n.t("tray.tooltip_error").to_owned()
         } else if self.paused.get() {
-            self.i18n.t("tray.tooltip_paused").to_owned()
+            active.i18n.t("tray.tooltip_paused").to_owned()
         } else {
-            self.i18n
-                .t_args("tray.tooltip", &[("count", &self.rules.to_string())])
+            let count = active.rules.to_string();
+            active.i18n.t_args("tray.tooltip", &[("count", &count)])
         }
     }
 
@@ -259,20 +273,135 @@ impl Tray {
     fn notify(&self, window: HWND, text: &str) {
         let mut data = self.data(window, NIF_INFO);
         data.dwInfoFlags = NIIF_INFO;
-        fill(&mut data.szInfoTitle, self.i18n.t("app.name"));
+        fill(&mut data.szInfoTitle, &self.text("app.name"));
         fill(&mut data.szInfo, text);
         // SAFETY: as above.
         let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     }
 
     fn settings(&self, window: HWND) {
-        // Stage 4 opens the settings window here.
-        let file = app::config_file().map_or_else(String::new, |f| f.display().to_string());
-        self.notify(
-            window,
-            &self.i18n.t_args("settings.not_yet", &[("file", &file)]),
-        );
-        self.log.write(&stamp(), "settings requested");
+        let host = ui::Host {
+            tray: window,
+            reload: WM_RELOAD,
+            control: self.control.clone(),
+        };
+        if let Err(code) = ui::open(host) {
+            self.log
+                .write(&stamp(), &format!("settings window not opened: {code}"));
+            let text = self
+                .active
+                .borrow()
+                .i18n
+                .t_args("ui.error_ui", &[("code", &code)]);
+            self.notify(window, &text);
+        }
+    }
+
+    /// Hands the rules to the watcher, starting its thread when first needed.
+    fn watch(&self, compiled: app::Compiled, interval: Duration) -> Result<(), String> {
+        if self.watching.get() {
+            if let Some(control) = &self.control {
+                control.send(Command::Reload(compiled.rules, interval));
+            }
+            return Ok(());
+        }
+        // No usable rule: no thread, no background work at all.
+        if compiled.rules.is_empty() {
+            return Ok(());
+        }
+        let control = self.control.as_ref().ok_or("CreateEventW")?;
+        let log = Arc::clone(&self.log);
+        let thread = watcher::spawn(
+            Engine::new(compiled.rules, interval),
+            WindowsBackend::new(compiled.windows_dir),
+            Arc::clone(control),
+            move |event| watch_event(&log, event),
+        )
+        .map_err(|e| e.to_string())?;
+        self.thread.set(Some(thread));
+        self.watching.set(true);
+        Ok(())
+    }
+
+    /// Reads the configuration and puts it to use. Returns what the user
+    /// should be told, if anything.
+    fn load(&self) -> Option<String> {
+        let config = app::load_config();
+        let setting = config
+            .as_ref()
+            .map_or("auto", |c| c.settings.language.as_str());
+        let (i18n, locale_problems) = app::language(setting);
+        for problem in locale_problems {
+            // The detail may quote the file: the first line is enough.
+            let first = problem.lines().next().unwrap_or_default();
+            self.log
+                .write(&stamp(), &format!("user locale skipped: {first}"));
+        }
+        self.active.borrow_mut().i18n = i18n.clone();
+        let config = match config {
+            Ok(config) => config,
+            // A first start: nothing to watch yet.
+            Err(app::LoadError::Missing(_)) => Config::default(),
+            Err(e) => {
+                // English, and not `{e:?}`: its doubled backslashes would hide
+                // the profile folder from the log's shortening.
+                let english = I18n::load(&[]).0;
+                self.log.write(
+                    &stamp(),
+                    &format!("config not loaded: {}", e.message(&english)),
+                );
+                self.active.borrow_mut().broken = true;
+                return Some(e.message(&i18n));
+            }
+        };
+        let interval = Duration::from_millis(config.settings.scan_interval_ms.into());
+        let source = (config.rules.clone(), interval);
+        {
+            let active = self.active.borrow();
+            // Only the language or theme changed: leave the instances alone.
+            if !active.broken && active.source == source {
+                return None;
+            }
+        }
+        let compiled = match app::compile(&config) {
+            Ok(compiled) => compiled,
+            Err(e) => {
+                self.log.write(&stamp(), &format!("not watching: {e:?}"));
+                self.active.borrow_mut().broken = true;
+                return Some(e.message(&i18n));
+            }
+        };
+        for error in &compiled.errors {
+            self.log.write(
+                &stamp(),
+                &format!(
+                    "rule {} ({}) rejected: {}",
+                    error.number,
+                    error.exe,
+                    error.problem.key()
+                ),
+            );
+        }
+        let rejected = (!compiled.errors.is_empty()).then(|| {
+            let count = compiled.errors.len().to_string();
+            i18n.t_args("error.rules_rejected", &[("count", &count)])
+        });
+        let rules = compiled.rules.len();
+        let started = self.watch(compiled, interval);
+        {
+            let mut active = self.active.borrow_mut();
+            active.rules = rules;
+            active.broken = started.is_err();
+            active.source = source;
+        }
+        match started {
+            Ok(()) => rejected,
+            Err(detail) => {
+                self.log
+                    .write(&stamp(), &format!("watcher not started: {detail}"));
+                Some(i18n.t_args("error.start", &[("detail", &detail)]))
+            }
+        }
     }
 
     fn menu(&self, window: HWND, at: POINT) {
@@ -280,7 +409,7 @@ impl Tray {
         let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
             return;
         };
-        let watching = if self.watcher.is_some() {
+        let watching = if self.watching.get() {
             MF_STRING
         } else {
             MF_STRING | MF_GRAYED
@@ -301,7 +430,7 @@ impl Tray {
             let text = if key.is_empty() {
                 wide("")
             } else {
-                wide(self.i18n.t(key))
+                wide(&self.text(key))
             };
             // SAFETY: `text` is NUL-terminated and Windows copies it.
             let _ = unsafe { AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr())) };
@@ -332,7 +461,7 @@ impl Tray {
         match id {
             CMD_SETTINGS => self.settings(window),
             CMD_PAUSE => {
-                if let Some(watcher) = &self.watcher {
+                if let Some(control) = self.control.as_ref().filter(|_| self.watching.get()) {
                     let paused = !self.paused.get();
                     self.paused.set(paused);
                     let (command, text) = if paused {
@@ -341,14 +470,14 @@ impl Tray {
                         (Command::Resume, "resumed")
                     };
                     self.log.write(&stamp(), text);
-                    watcher.control.send(command);
+                    control.send(command);
                     self.refresh_icon(window);
                 }
             }
             CMD_RESTORE => {
-                if let Some(watcher) = &self.watcher {
+                if let Some(control) = self.control.as_ref().filter(|_| self.watching.get()) {
                     self.log.write(&stamp(), "restore all");
-                    watcher.control.send(Command::RestoreAll);
+                    control.send(Command::RestoreAll);
                 }
             }
             CMD_QUIT => {
@@ -377,7 +506,15 @@ fn handle(tray: &Tray, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Opti
                 _ => {}
             }
         }
+        WM_RELOAD => {
+            let problem = tray.load();
+            tray.refresh_icon(window);
+            if let Some(problem) = problem {
+                tray.notify(window, &problem);
+            }
+        }
         WM_DESTROY => {
+            ui::close();
             tray.remove_icon(window);
             // SAFETY: no pointers.
             unsafe { PostQuitMessage(0) };
@@ -437,119 +574,12 @@ fn create_window() -> windows::core::Result<(HWND, HINSTANCE)> {
     Ok((window, instance))
 }
 
-/// What came out of the configuration.
-struct Started {
-    i18n: I18n,
-    rules: usize,
-    broken: bool,
-    watcher: Option<Watcher>,
-    /// Shown once as a notification.
-    problem: Option<String>,
-}
-
 fn watch_event(log: &Log, event: Result<Event, u32>) {
     let line = match event {
         Ok(e) => format!("{} (PID {}): {:?}", e.exe, e.pid, e.kind),
         Err(code) => format!("process list failed, error {code}"),
     };
     log.write(&stamp(), &line);
-}
-
-fn start(log: &Arc<Log>) -> Started {
-    let config = app::load_config();
-    let setting = config
-        .as_ref()
-        .map_or("auto", |c| c.settings.language.as_str());
-    let (i18n, locale_problems) = app::language(setting);
-    for problem in locale_problems {
-        // The detail may quote the file: the first line is enough.
-        let first = problem.lines().next().unwrap_or_default();
-        log.write(&stamp(), &format!("user locale skipped: {first}"));
-    }
-    let mut started = Started {
-        i18n,
-        rules: 0,
-        broken: false,
-        watcher: None,
-        problem: None,
-    };
-    let config = match config {
-        Ok(config) => config,
-        // A first start: nothing to watch yet.
-        Err(app::LoadError::Missing(_)) => return started,
-        Err(e) => {
-            // English, and not `{e:?}`: its doubled backslashes would hide the
-            // profile folder from the log's shortening.
-            let english = I18n::load(&[]).0;
-            log.write(
-                &stamp(),
-                &format!("config not loaded: {}", e.message(&english)),
-            );
-            started.broken = true;
-            started.problem = Some(e.message(&started.i18n));
-            return started;
-        }
-    };
-    let compiled = match app::compile(&config) {
-        Ok(compiled) => compiled,
-        Err(e) => {
-            log.write(&stamp(), &format!("not watching: {e:?}"));
-            started.broken = true;
-            started.problem = Some(e.message(&started.i18n));
-            return started;
-        }
-    };
-    for error in &compiled.errors {
-        log.write(
-            &stamp(),
-            &format!(
-                "rule {} ({}) rejected: {}",
-                error.number,
-                error.exe,
-                error.problem.key()
-            ),
-        );
-    }
-    if !compiled.errors.is_empty() {
-        let count = compiled.errors.len().to_string();
-        started.problem = Some(
-            started
-                .i18n
-                .t_args("error.rules_rejected", &[("count", &count)]),
-        );
-    }
-    started.rules = compiled.rules.len();
-    // No usable rule: no thread, no background work at all.
-    if compiled.rules.is_empty() {
-        return started;
-    }
-    let interval = Duration::from_millis(config.settings.scan_interval_ms.into());
-    let thread_log = Arc::clone(log);
-    let result = Control::new()
-        .map_err(|e| e.to_string())
-        .and_then(|control| {
-            let control = Arc::new(control);
-            watcher::spawn(
-                Engine::new(compiled.rules, interval),
-                WindowsBackend::new(compiled.windows_dir),
-                Arc::clone(&control),
-                move |event| watch_event(&thread_log, event),
-            )
-            .map(|thread| Watcher {
-                control,
-                thread: Cell::new(Some(thread)),
-            })
-            .map_err(|e| e.to_string())
-        });
-    match result {
-        Ok(watcher) => started.watcher = Some(watcher),
-        Err(detail) => {
-            log.write(&stamp(), &format!("watcher not started: {detail}"));
-            started.broken = true;
-            started.problem = Some(started.i18n.t_args("error.start", &[("detail", &detail)]));
-        }
-    }
-    started
 }
 
 /// The default mode. Returns the exit code.
@@ -570,21 +600,32 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    let started = start(&log);
-    let problem = started.problem;
+    let control = match Control::new() {
+        Ok(control) => Some(Arc::new(control)),
+        Err(e) => {
+            log.write(&stamp(), &format!("watcher events not created: {e}"));
+            None
+        }
+    };
     let tray = Tray {
-        i18n: started.i18n,
         log: Arc::clone(&log),
         icon: load_icon(instance),
-        rules: started.rules,
-        broken: started.broken,
-        watcher: started.watcher,
+        control,
+        thread: Cell::new(None),
+        watching: Cell::new(false),
+        active: RefCell::new(Active {
+            i18n: I18n::load(&[]).0,
+            rules: 0,
+            broken: false,
+            source: (Vec::new(), Duration::ZERO),
+        }),
         paused: Cell::new(false),
         // SAFETY: constant string.
         show_settings: unsafe { RegisterWindowMessageW(SHOW_SETTINGS) },
         // SAFETY: constant string.
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     };
+    let problem = tray.load();
     TRAY.with(|cell| {
         let tray = cell.get_or_init(|| tray);
         let added = tray.add_icon(window);
@@ -598,7 +639,7 @@ pub fn run() -> i32 {
             &stamp(),
             &format!(
                 "Affix {VERSION}: {icon} after {after} ms, rules in use: {}",
-                tray.rules
+                tray.active.borrow().rules
             ),
         );
         if let Some(problem) = &problem {
@@ -609,6 +650,10 @@ pub fn run() -> i32 {
     let mut message = MSG::default();
     // SAFETY: `message` is writable. 0 = WM_QUIT, -1 = error: both end the loop.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+        // Tab, Enter and Esc in the settings window.
+        if ui::dialog_message(&message) {
+            continue;
+        }
         // SAFETY: a message just received.
         unsafe {
             let _ = TranslateMessage(&message);
@@ -619,9 +664,9 @@ pub fn run() -> i32 {
     // Applied settings stay until each program ends. Joining lets a restore
     // asked for just before "Quit" finish.
     let thread = TRAY.with(|cell| {
-        let watcher = cell.get()?.watcher.as_ref()?;
-        watcher.control.stop();
-        watcher.thread.take()
+        let tray = cell.get()?;
+        tray.control.as_ref()?.stop();
+        tray.thread.take()
     });
     if let Some(thread) = thread {
         let _ = thread.join();

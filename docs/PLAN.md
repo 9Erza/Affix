@@ -23,10 +23,16 @@ Exceeding the budget is a bug to fix before the next stage. Results are recorded
 - Rust stable, edition 2024, target `x86_64-pc-windows-msvc`.
 - Dependencies: `windows` (WinAPI), `serde` + `toml` (config and locales), and at build time only
   `embed-resource` (manifest, icon, version resource; `assets/`).
-- UI: plain Win32 (window, ListView, check boxes). No WebView, no GPU, no frameworks.
+- UI: plain Win32 (window, buttons, list boxes, one combo box). No WebView, no GPU, no frameworks.
+- Theme (owner decision 2026-12-05): `settings.theme` = `auto` (default, follows the Windows app mode), `light`
+  or `dark`. Documented calls only: own drawing (custom draw, owner draw, `WM_CTLCOLOR*`) and
+  `DWMWA_USE_IMMERSIVE_DARK_MODE` for the title bar; the Windows app mode is read from
+  `HKCU\...\Themes\Personalize\AppsUseLightTheme`. No undocumented uxtheme calls, so these stay light: list
+  scroll bars, the frame and scroll bar of the open language list, the tray menu and the file picker.
+  High contrast uses the system colours.
 - Manifest: `asInvoker`, DPI `PerMonitorV2`, Common Controls 6, `supportedOS` Windows 10/11.
 - Version resource (`FileVersion`, `ProductVersion`) generated from `version.txt` by `build.rs`.
-- `assets/affix.ico` is a temporary icon.
+- `assets/affix.ico` (16 to 256 px) is drawn by `tools/make_icon.py` (Python, standard library only).
 
 ## 4. Architecture
 ```
@@ -35,7 +41,13 @@ affix.exe
 └─ watcher thread: one tick every scan_interval_ms, waits on a stop event (instant exit)
 ```
 Modules (`src/`): `config` (TOML, atomic save), `i18n` (languages), `safety` (hard rules, pure logic),
-`topology` (CPU Sets + L3), `process` (one handle: verify → change), `watcher`, `tray`, `ui`.
+`topology` (CPU Sets + L3), `process` (one handle: verify → change), `watcher`, `tray`, `editor` (what the
+settings window edits, pure), `ui` (the window), `theme` (colours).
+
+The settings window is destroyed on close. *Browse* runs the Windows file picker in a short-lived
+`affix.exe --browse` process: loaded in the tray process, the picker's shell libraries kept about 6 MB.
+Saving reloads the watcher: changed instances get their original state back, then the new rules apply.
+Language and theme are saved at once; rules only with *Save*.
 Pure logic has no WinAPI and has tests.
 
 ### Files

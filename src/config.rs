@@ -48,6 +48,9 @@ pub struct Settings {
     /// code such as "en" or "pl" (any file in locales/ or the user locales folder).
     #[serde(default = "default_lang")]
     pub language: String,
+    /// "auto" (follow Windows), "light" or "dark". Anything else = "auto".
+    #[serde(default = "default_lang")]
+    pub theme: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +69,7 @@ impl Default for Settings {
         Self {
             scan_interval_ms: default_interval(),
             language: default_lang(),
+            theme: default_lang(),
         }
     }
 }
@@ -86,7 +90,23 @@ fn default_version() -> u32 {
     1
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: default_version(),
+            settings: Settings::default(),
+            rules: Vec::new(),
+        }
+    }
+}
+
 impl Config {
+    /// The file contents. Comments of a hand-written file are not kept
+    /// (the previous file stays as `.bak`).
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string(self)
+    }
+
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         let mut cfg: Config = toml::from_str(text)?;
         cfg.settings.scan_interval_ms = cfg
@@ -112,6 +132,14 @@ mod tests {
     fn clamps_interval() {
         let cfg = Config::parse("[settings]\nscan_interval_ms = 1\n").unwrap();
         assert_eq!(cfg.settings.scan_interval_ms, MIN_INTERVAL_MS);
+    }
+
+    #[test]
+    fn what_is_saved_reads_back() {
+        let mut cfg = Config::parse(include_str!("../config.example.toml")).unwrap();
+        cfg.settings.theme = "dark".into();
+        assert_eq!(Config::parse(&cfg.to_toml().unwrap()).unwrap(), cfg);
+        assert_eq!(Config::default().settings.theme, "auto");
     }
 
     #[test]

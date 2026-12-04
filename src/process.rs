@@ -66,7 +66,7 @@ pub struct Inspection {
 }
 
 #[cfg(windows)]
-pub use win::{WindowsBackend, inspect, pids, snapshot, windows_dir};
+pub use win::{WindowsBackend, inspect, pids, programs, snapshot, windows_dir};
 
 #[cfg(windows)]
 mod win {
@@ -444,6 +444,34 @@ mod win {
                 Drift::Drifted
             }
         }
+    }
+
+    /// A running program offered in the settings window.
+    pub fn programs(windows_dir: &str) -> Vec<(String, Option<String>)> {
+        let own = std::process::id();
+        let mut out: Vec<(String, Option<String>)> = snapshot()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(pid, name)| {
+                // Services (session 0) and protected programs are never offered.
+                !safety::is_protected_pid(*pid, own)
+                    && !safety::is_protected_name(name)
+                    && session_of(*pid).is_some_and(|s| s != 0)
+            })
+            .filter_map(|(pid, name)| {
+                // Query-only: the name and the path, nothing else.
+                let path = Handle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+                    .ok()
+                    .and_then(|h| h.path());
+                let windows = path
+                    .as_deref()
+                    .is_some_and(|p| safety::is_under_windows_dir(p, windows_dir));
+                (!windows).then_some((name, path))
+            })
+            .collect();
+        out.sort_by_cached_key(|(name, path)| (name.to_lowercase(), path.clone()));
+        out.dedup();
+        out
     }
 
     /// Read-only look at one process. Err = Win32 error code.

@@ -4,6 +4,7 @@ version = 1
 [settings]
 scan_interval_ms = 2000   # 500–10000
 language = "auto"         # "auto", "en", "pl" or any installed locale code
+theme = "auto"            # "auto" (follow Windows), "light" or "dark"
 
 # A game on the 8 physical cores without SMT siblings (example for 8C/16T)
 [[rule]]
