@@ -1,0 +1,36 @@
+# Teksty interfejsu Affix: polski. Klucze muszą być identyczne jak w en.toml.
+# Zasady: docs/LOCALIZATION.pl.md. Symbole {nazwa} muszą się zgadzać z en.toml.
+
+[meta]
+code = "pl"
+name = "Polski"
+
+[strings]
+"app.name" = "Affix"
+"app.tagline" = "Lekki jak piórko menedżer affinity CPU"
+
+"tray.tooltip" = "Affix: aktywne reguły: {count}"
+"tray.tooltip_paused" = "Affix: wstrzymany"
+"tray.settings" = "Ustawienia"
+"tray.pause" = "Wstrzymaj"
+"tray.resume" = "Wznów"
+"tray.restore_all" = "Przywróć wszystko"
+"tray.quit" = "Zamknij"
+
+"status.applied" = "Zastosowano"
+"status.partial" = "Zastosowano częściowo: {reason}"
+"status.access_denied" = "Odmowa dostępu"
+"status.needs_admin" = "Wymaga administratora"
+"status.identity_mismatch" = "Proces się zmienił, pominięto"
+"status.protected" = "Chroniony proces systemowy, pominięto"
+"status.failed" = "Błąd (kod {code})"
+"status.fighting" = "Program sam zmienia swoje ustawienia; Affix przestał je ponawiać"
+
+"mode.affinity" = "Affinity (ścisłe)"
+"mode.cpu_sets" = "CPU Sets (preferencja)"
+
+"about.attribution" = "Based on Affix by Erza — https://github.com/9Erza/Affix — https://erza.studio"
+"about.license" = "Wolne oprogramowanie na licencji GNU GPL v3 z warunkami dodatkowymi (NOTICE.md). BEZ JAKIEJKOLWIEK GWARANCJI."
+"about.support" = "Wesprzyj rozwój"
+
+"error.config_broken" = "Plik konfiguracji był uszkodzony. Affix wczytał kopię zapasową, a uszkodzony plik zachował jako {file}."

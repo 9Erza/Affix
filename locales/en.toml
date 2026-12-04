@@ -1,0 +1,36 @@
+# Affix UI strings: English (fallback language, must contain every key).
+# Rules: docs/LOCALIZATION.md. Placeholders use {name} and must match across locales.
+
+[meta]
+code = "en"
+name = "English"
+
+[strings]
+"app.name" = "Affix"
+"app.tagline" = "Feather-light CPU affinity manager"
+
+"tray.tooltip" = "Affix: {count} rule(s) active"
+"tray.tooltip_paused" = "Affix: paused"
+"tray.settings" = "Settings"
+"tray.pause" = "Pause"
+"tray.resume" = "Resume"
+"tray.restore_all" = "Restore all"
+"tray.quit" = "Quit"
+
+"status.applied" = "Applied"
+"status.partial" = "Partially applied: {reason}"
+"status.access_denied" = "Access denied"
+"status.needs_admin" = "Requires administrator"
+"status.identity_mismatch" = "Process changed, skipped"
+"status.protected" = "Protected system process, skipped"
+"status.failed" = "Failed (error {code})"
+"status.fighting" = "The program keeps changing its own settings; Affix stopped re-applying"
+
+"mode.affinity" = "Affinity (strict)"
+"mode.cpu_sets" = "CPU Sets (preferred)"
+
+"about.attribution" = "Based on Affix by Erza — https://github.com/9Erza/Affix — https://erza.studio"
+"about.license" = "Free software under the GNU GPL v3 with additional terms (NOTICE.md). It comes with ABSOLUTELY NO WARRANTY."
+"about.support" = "Support development"
+
+"error.config_broken" = "The configuration file was damaged. Affix loaded the backup and kept the damaged file as {file}."

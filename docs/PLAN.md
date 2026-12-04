@@ -1,0 +1,106 @@
+# Affix – design and plan
+
+[**English**](PLAN.md) · [Polski](PLAN.pl.md)
+
+## 1. Goal
+One thing, done properly: the user assigns logical processors to a program (affinity or CPU Sets), and Affix
+applies it automatically every time that program starts. Out of scope for v1: priorities, EcoQoS,
+hardware monitoring, updater, telemetry, network access, services, drivers, thread affinity, more than 64 processors.
+
+Target user: a gamer or power user on Windows 10/11 x64, e.g. CS2 on a CPU with several CCDs / L3 groups
+or with P- and E-cores.
+
+## 2. Resource budget (hard)
+| Metric | Limit | How to measure |
+|---|---|---|
+| Private memory in the tray | ≤ 5 MB | Task Manager → Details → "Memory (private working set)" after 10 min in the tray with 3 rules |
+| Background CPU | ≈ 0 %, < 1 s CPU time per hour | `(Get-Process affix).TotalProcessorTime` at start and after one hour |
+| `.exe` size | ≤ 1 MB | `target\release\affix.exe` |
+| Start to tray icon | < 100 ms | start-up time in the debug log |
+| Settings window open | ≤ 15 MB, back to the tray budget after closing | as above |
+
+Exceeding the budget is a bug to fix before the next stage. Results are recorded in the project log.
+
+## 3. Technology
+- Rust stable, edition 2024, target `x86_64-pc-windows-msvc`.
+- Dependencies: `windows` (WinAPI), `serde` + `toml` (config and locales).
+  Planned for stage 3, with the owner's approval: `embed-resource` (build only: manifest, icon, version resource).
+- UI: plain Win32 (window, ListView, check boxes). No WebView, no GPU, no frameworks.
+- Manifest: `asInvoker`, DPI `PerMonitorV2`, Common Controls 6, `supportedOS` Windows 10/11.
+- Version resource (`FileVersion`, `ProductVersion`) generated from `version.txt` in stage 3.
+
+## 4. Architecture
+```
+affix.exe
+├─ main thread: message loop (tray icon, settings window on demand)
+└─ watcher thread: one tick every scan_interval_ms, waits on a stop event (instant exit)
+```
+Modules (`src/`): `config` (TOML, atomic save), `i18n` (languages), `safety` (hard rules, pure logic),
+`topology` (CPU Sets + L3), `process` (one handle: verify → change), `watcher`, `tray`, `ui`.
+Pure logic has no WinAPI and has tests.
+
+### Files
+- Config: `%APPDATA%\Affix\config.toml`. Portable mode: when `affix.portable` lies next to the `.exe`,
+  config and user locales live next to the `.exe`. Example: `config.example.toml`.
+- Save: `config.toml.tmp` → `ReplaceFileW`, the previous file stays as `config.toml.bak`. Damaged file: load the
+  `.bak`, keep the damaged one as `config.toml.broken-<time>`, show `error.config_broken`.
+- User locales: `%APPDATA%\Affix\locales\*.toml` (`docs/LOCALIZATION.md`).
+- Log: `%LOCALAPPDATA%\Affix\affix.log`, max 256 KB, one rotation (`.1`), changes and errors only, the same
+  (exe, reason) error at most once per 60 s. Log messages are for diagnostics and stay in English.
+
+### Watcher (one tick)
+1. `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)`: PID + file name of every process, once.
+2. For each name: lookup in `HashMap<name, rules>`. No rule = nothing (no handle is opened).
+3. New instance (PID not in state): `OpenProcess` with the rights from `SECURITY.md`, creation time
+   (`GetProcessTimes`) and path (`QueryFullProcessImageNameW`) from THE SAME handle, safety checks, rule choice
+   (path-bound beats name-only), baseline saved, change applied, `Outcome` recorded.
+4. Instances missing from the snapshot leave the state.
+5. Every 10 s: read the mask / CPU Sets of applied instances. Different → re-apply, at most 5 times per instance,
+   then the status `status.fighting` and Affix leaves it alone.
+6. Handles are not kept between ticks (drift checks reopen and re-verify the creation time).
+
+### Modes
+| | Affinity | CPU Sets |
+|---|---|---|
+| API | `SetProcessAffinityMask` | `SetProcessDefaultCpuSets` |
+| Effect | runs ONLY on the selected LPs | scheduler prefers the selected LPs |
+| Side effect | clears the process CPU Sets | widens a narrowed affinity to the system mask |
+| Default in UI | no | **yes** (safer for performance) |
+
+Outcomes are honest: `Applied`, `Partial(reason)`, `AccessDenied`, `IdentityMismatch`, `SkippedProtected`,
+`Failed(code)`. Only `Applied` is cached as done.
+
+### Topology and presets
+Sources: `GetSystemCpuSetInformation` (ID, LP, core, LLC index, efficiency class, group) and
+`GetLogicalProcessorInformationEx(RelationCache)` (L3 size and processor mask). Presets, shown only when meaningful:
+`all`, `no_smt` (first LP of every physical core), `p_cores` / `e_cores` (hybrid CPUs only),
+`llc_N` (every LP sharing one L3; only with more than one L3), `largest_l3` (the LPs with the largest L3, e.g. a
+3D V-Cache CCD; only when L3 sizes differ). More than one processor group (> 64 LP): read-only with a message.
+
+### Permissions
+Affix runs as a normal user. A process started as administrator or protected by an anti-cheat may deny access:
+the status becomes `status.needs_admin` or `status.access_denied`, never a workaround. An optional elevated
+autostart (Task Scheduler) is stage 5 and needs the owner's decision.
+
+## 5. Stages
+| Stage | Scope | Done when |
+|---|---|---|
+| 0 | Environment on the PC, first build | `cargo build --release`, `cargo test` and `Check-Repo.ps1` pass on Windows |
+| 1 | Topology + presets, `affix --topology` | tests with 7800X3D, 7950X3D and Intel 14700K data; output on the owner's PC matches Task Manager |
+| 2 | Engine: `process` + `watcher`, headless `--watch`, `--inspect <pid>` | manual tests 1–7 pass |
+| 3 | Manifest, version resource, icon, tray, single instance, log, i18n wired in | tray budget met and recorded; tray menu in EN and PL |
+| 4 | Settings window (Win32) + About | add a rule from the process list or *Browse*, presets, instance statuses, language switch; About shows `about.attribution`, `about.license`, version and links (repo, github.com/9Erza, erza.studio, buymeacoffee.com/9erza); fits Polish text |
+| 5 | Autostart, *Pause* / *Restore all*, portable mode, polish | full budget met, test 8 (CS2) done |
+| 6 | First release `0.1.0` (or `-beta.1`) | third-party license notices in the package, `docs/RELEASING.md` followed; owner publishes |
+
+## 6. Manual tests
+1. Affinity rule for `notepad.exe` → Task Manager → *Set affinity* shows the selected LPs.
+2. Close and reopen Notepad → the rule applies again within one tick.
+3. Path-bound rule + a copy of `notepad.exe` in another folder → the copy is NOT touched.
+4. CPU Sets mode → `affix --inspect <pid>` shows the set IDs and a full affinity.
+5. Change the affinity by hand in Task Manager → restored within 10 s; after 5 times Affix lets go.
+6. Notepad as administrator → `status.needs_admin`, no crash, logged once per 60 s.
+7. A rule for `explorer.exe` or a program in `C:\Windows` → rejected on save and by the watcher.
+8. CS2: the same demo 3× without and 3× with the rule, PresentMon or CapFrameX, compare average FPS and 1 % low.
+   The result is recorded in the project log; the README never promises gains.
+9. (from stage 3) Switch Windows display language PL ↔ EN with `language = "auto"` → tray and window follow.

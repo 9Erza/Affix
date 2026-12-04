@@ -1,0 +1,17 @@
+# Changelog
+
+[**English**](CHANGELOG.md) · [Polski](CHANGELOG.pl.md)
+
+All notable changes to Affix are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). How releases are made: [docs/RELEASING.md](docs/RELEASING.md).
+
+## [Unreleased]
+
+### Added
+
+- Project skeleton: Rust crate, safety rules, configuration format, pure-logic tests.
+- English and Polish from day one: embedded `locales/*.toml`, user locale files, automatic language selection.
+- Version control: `version.txt` as the single source of truth, build-time version guard,
+  `Set-Version.ps1`, `Check-Repo.ps1`, CI and a draft-release workflow.
+- License: GNU GPL v3 with an author-attribution requirement (`NOTICE.md`).

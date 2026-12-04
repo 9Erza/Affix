@@ -1,0 +1,149 @@
+<div align="center">
+
+# Affix
+
+**Feather-light CPU affinity manager for Windows.**
+
+Pin a program to the cores you choose — once. Affix remembers it and applies it every time the program starts,
+while using almost nothing itself.
+
+[**English**](README.md) · [Polski](README.pl.md)
+
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-stable-B7410E?style=flat-square)
+[![CI](https://github.com/9Erza/Affix/actions/workflows/ci.yml/badge.svg)](https://github.com/9Erza/Affix/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-GPL--3.0-2EA44F?style=flat-square)](NOTICE.md)
+![Version](https://img.shields.io/badge/version-0.1.0-EAB45D?style=flat-square)
+
+[Download](#download) · [Features](#features) · [Safety](#safety-and-anti-cheat) · [Build](#build-from-source) · [Support the project](https://buymeacoffee.com/9erza)
+
+</div>
+
+> [!NOTE]
+> **Affix is in early development.** There is no public download yet. Follow the
+> [changelog](CHANGELOG.md) and [GitHub Releases](https://github.com/9Erza/Affix/releases).
+
+---
+
+## What is Affix?
+
+Windows decides on its own which CPU cores a program runs on. Usually that is fine — but on processors
+with several core types or cache groups (Intel P-cores and E-cores, AMD Ryzen with multiple CCDs or 3D V-Cache),
+a game can end up on the "wrong" cores. Task Manager lets you change that, but it forgets the moment the
+program closes.
+
+**Affix makes it stick.** You create one rule — *this program → these cores* — and Affix applies it
+automatically every time the program starts. Then it goes back to sleep.
+
+The whole point is weight: a CPU tool that slows the CPU down defeats itself. Affix is a single native
+executable written in Rust, with no runtime, no services, no drivers and no network access.
+
+## Why so light
+
+| Target | Budget |
+| --- | --- |
+| Memory in the tray (private working set) | **≤ 5 MB** |
+| CPU in the background | **≈ 0 %** — one process snapshot every 2 s |
+| Executable size | **≤ 1 MB** |
+| Start-up | **< 100 ms** |
+
+These are hard limits: every release is measured against them.
+
+## Features
+
+> Planned for **v1.0** — see [the plan](docs/PLAN.md) for the current stage.
+
+- **Per-program rules** — by file name (`cs2.exe`) or bound to an exact path, so another copy is never touched.
+- **Two modes, honestly explained**
+  - **CPU Sets** (default) — a scheduling preference; Windows can still adapt under load.
+  - **Affinity** — a hard limit; the program runs *only* on the selected cores.
+- **Topology-aware presets** — all cores, no SMT siblings, P-cores, E-cores, one cache group (CCD),
+  and the core group with the **largest L3 cache** (e.g. the 3D V-Cache CCD). A preset is shown only when it
+  makes sense on your CPU.
+- **Self-healing** — if a game resets its own settings, Affix re-applies them (at most 5 times, then it backs off).
+- **One-click restore** — pause Affix or put every running program back exactly as it was.
+- **English and Polish** — chosen automatically from Windows, switchable, and you can
+  [add your own language](docs/LOCALIZATION.md) with a single file.
+- **Portable or installed** — config in `%APPDATA%\Affix`, or next to the `.exe` in portable mode.
+
+Out of scope on purpose: priorities, "FPS boosters", hardware monitoring, background services, telemetry.
+
+## Affinity vs CPU Sets
+
+| | **CPU Sets** (default) | **Affinity** |
+| --- | --- | --- |
+| Windows API | `SetProcessDefaultCpuSets` | `SetProcessAffinityMask` |
+| Strictness | Preference — the scheduler may still decide | Hard — runs **only** on the selected cores |
+| Side effect | Widens a previously narrowed affinity | Clears CPU Sets |
+| Good for | Everyday use, hybrid CPUs | Strict, reproducible tests |
+
+Gains depend on the game and the processor. **Affix never promises more FPS** — measure your own
+1 % lows before and after.
+
+## Safety and anti-cheat
+
+Affix does exactly what *Set affinity* in Task Manager does, through public Windows APIs:
+
+- it never reads or writes game memory, injects code, installs drivers or services;
+- it opens processes with the **minimum rights** needed to change scheduling, never memory access;
+- it verifies the process identity (PID + start time + name + path) on the same handle it changes, so a
+  recycled PID is never touched;
+- system processes and everything under `C:\Windows` are always skipped;
+- it never connects to the internet.
+
+If a game or anti-cheat refuses access, Affix reports it and stops — it never tries to work around it.
+No tool can guarantee that every anti-cheat accepts this. Full details: [SECURITY.md](SECURITY.md).
+
+## Download
+
+Not available yet. The first release will be a portable `.zip` with a SHA-256 checksum on
+[GitHub Releases](https://github.com/9Erza/Affix/releases). Requirements: **Windows 10 or 11, 64-bit**.
+
+## Build from source
+
+```powershell
+git clone https://github.com/9Erza/Affix.git
+cd Affix
+cargo build --release   # -> target\release\affix.exe
+```
+
+Prerequisites and checks: [docs/BUILDING.md](docs/BUILDING.md). Releases and versioning:
+[docs/RELEASING.md](docs/RELEASING.md).
+
+## Documentation
+
+| | |
+| --- | --- |
+| [Changelog](CHANGELOG.md) | What changed in every version |
+| [Plan](docs/PLAN.md) | Design, resource budget and stages |
+| [Security](SECURITY.md) | Safety model, anti-cheat stance, reporting a vulnerability |
+| [Localization](docs/LOCALIZATION.md) | How languages work and how to add one |
+| [Building](docs/BUILDING.md) · [Releasing](docs/RELEASING.md) | For contributors |
+
+Every document is available in Polish — look for the *Polski* link at the top.
+
+## Related projects
+
+- **[Process Core Optimizer](https://github.com/9Erza/ProcessCoreOptimizer)** — the full-featured process and CPU
+  control tool Affix was distilled from.
+- **[FrameHub](https://github.com/9Erza/FrameHub)** — gaming and performance control with benchmarks and per-game profiles.
+
+## Author & support
+
+Made by **[Eryk / 9Erza](https://github.com/9Erza)** · **[erza.studio](https://erza.studio)**
+
+- Source code: <https://github.com/9Erza/Affix>
+- Developer: <https://github.com/9Erza>
+- Website: <https://erza.studio>
+- Support development (voluntary): <https://buymeacoffee.com/9erza>
+
+If Affix saves you a few frames, a coffee keeps it going. ☕
+
+## License
+
+Affix is free and open source under the **[GNU GPL v3](LICENSE)** with an attribution requirement
+([NOTICE.md](NOTICE.md)). In short: you may use, study, change and share it; every shared version must stay
+open source under the same license, be marked as modified, and keep the credit
+*"Based on Affix by Erza — https://github.com/9Erza/Affix — https://erza.studio"* in its About screen and README.
+
+© 2026 Erza

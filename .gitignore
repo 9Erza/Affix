@@ -1,0 +1,53 @@
+# --- Rust / Cargo ---
+/target/
+**/*.rs.bk
+# Cargo.lock IS committed (this is an application, not a library)
+
+# --- Windows / MSVC artifacts ---
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.obj
+*.res
+
+# --- Release output and local files (never in the repo) ---
+/dist/
+/_local/
+*.zip
+*.msi
+
+# --- User configuration and data ---
+/config.toml
+!config.example.toml
+*.local.toml
+.env
+.env.*
+
+# --- Logs, measurements, temporary files ---
+*.log
+*.tmp
+*.bak
+/measurements/
+.evidence/
+
+
+# --- Editors and OS ---
+.vs/
+.vscode/
+!.vscode/extensions.json
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# --- Private AI agent files: NEVER on GitHub ---
+# Rules, prompts, working log and agent settings stay on the owner's machines only.
+/AGENTS.md
+/AGENTS.pl.md
+/CLAUDE.md
+/.ai/
+.claude/
+.codex/
+.opencode/

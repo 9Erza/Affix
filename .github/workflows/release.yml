@@ -1,0 +1,40 @@
+name: Release
+
+# Runs when the owner pushes a version tag (vX.Y.Z or vX.Y.Z-beta.N).
+# Produces a DRAFT release; the owner reviews and publishes it by hand.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup show
+
+      - name: Repository checks for this tag
+        shell: pwsh
+        run: ./tools/Check-Repo.ps1 -Tag "${{ github.ref_name }}"
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build portable package
+        shell: pwsh
+        run: ./tools/Build-Portable.ps1
+
+      - name: Create draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content version.txt -Raw).Trim()
+          $flags = @("--draft", "--title", "Affix $version", "--notes-file", "docs/release-notes/$version.md")
+          if ($version -match '-') { $flags += "--prerelease" }
+          gh release create "${{ github.ref_name }}" "dist/Affix-$version-win-x64.zip" "dist/SHA256SUMS.txt" @flags
