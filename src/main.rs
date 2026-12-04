@@ -28,7 +28,10 @@ fn main() {
 
     #[cfg(windows)]
     {
-        // Stage 1+: single instance (named mutex), load config and locales,
+        if std::env::args().any(|a| a == "--topology") {
+            std::process::exit(print_topology());
+        }
+        // Stage 2+: single instance (named mutex), load config and locales,
         // read topology, start the watcher and the tray icon. See docs/PLAN.md.
     }
 
@@ -37,4 +40,70 @@ fn main() {
         eprintln!("Affix runs on Windows 10/11 x64 only.");
         std::process::exit(1);
     }
+}
+
+/// `affix --topology`. Returns the exit code.
+#[cfg(windows)]
+fn print_topology() -> i32 {
+    use std::io::Write as _;
+
+    attach_parent_console();
+    let (mut i18n, _) = i18n::I18n::load(&[]);
+    i18n.select("auto", &system_ui_language());
+    let (text, code) = match topology::read() {
+        Ok(t) => (t.report(&i18n), 0),
+        Err(e) => {
+            let error = format!("0x{:08X}", e.code().0);
+            let mut text = i18n.t_args("error.topology", &[("code", &error)]);
+            text.push('\n');
+            (text, 1)
+        }
+    };
+    // A closed pipe is not worth a panic.
+    let _ = std::io::stdout().write_all(text.as_bytes());
+    code
+}
+
+/// Release builds have no console of their own: borrow the caller's, unless
+/// the output is already redirected to a file or a pipe.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+
+    // SAFETY: GetStdHandle takes no pointers.
+    let redirected = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }.is_ok_and(|h| !h.is_invalid());
+    if !redirected {
+        // SAFETY: AttachConsole takes no pointers. Failure (no parent console)
+        // only means there is nowhere to print.
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
+/// First Windows display language, e.g. "pl-PL"; empty when unknown.
+#[cfg(windows)]
+fn system_ui_language() -> String {
+    use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    use windows::core::PWSTR;
+
+    let mut buffer = [0u16; 512];
+    let mut count = 0u32;
+    let mut len = buffer.len() as u32;
+    // SAFETY: `len` is the capacity of `buffer` in UTF-16 units and every
+    // pointer stays valid for the whole call.
+    let result = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            Some(PWSTR(buffer.as_mut_ptr())),
+            &mut len,
+        )
+    };
+    if result.is_err() {
+        return String::new();
+    }
+    // A list of NUL-terminated names; the first one is the preferred language.
+    let first = buffer.split(|&c| c == 0).next().unwrap_or(&[]);
+    String::from_utf16_lossy(first)
 }

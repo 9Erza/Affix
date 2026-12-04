@@ -15,3 +15,4 @@ Wszystkie istotne zmiany w Affix. Format według
 - Kontrola wersji: `version.txt` jako jedyne źródło wersji, blokada niezgodnej wersji przy budowaniu,
   `Set-Version.ps1`, `Check-Repo.ps1`, CI i proces tworzenia szkicu wydania.
 - Licencja: GNU GPL v3 z wymogiem oznaczenia autora (`NOTICE.pl.md`).
+- `affix --topology`: lista procesorów logicznych, rdzeni, pamięci L3, klas wydajności i zestawów dostępnych na tym procesorze.

@@ -15,3 +15,4 @@ All notable changes to Affix are documented here. The format follows
 - Version control: `version.txt` as the single source of truth, build-time version guard,
   `Set-Version.ps1`, `Check-Repo.ps1`, CI and a draft-release workflow.
 - License: GNU GPL v3 with an author-attribution requirement (`NOTICE.md`).
+- `affix --topology`: lists logical processors, cores, L3 caches, efficiency classes and the presets available on this CPU.

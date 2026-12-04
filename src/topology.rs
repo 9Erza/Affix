@@ -1,30 +1,637 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! CPU topology: GetSystemCpuSetInformation (set IDs, core index, LLC index,
 //! efficiency class, group) + GetLogicalProcessorInformationEx(RelationCache)
-//! for L3 sizes. Stage 1.
-#![allow(dead_code)]
+//! for L3 sizes and masks.
+//!
+//! Everything outside the `win` submodule is pure logic without WinAPI.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use crate::i18n::I18n;
 
 /// One logical processor as Windows sees it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogicalCpu {
-    pub index: u32,           // LogicalProcessorIndex (group 0)
-    pub cpu_set_id: u32,      // ID for SetProcessDefaultCpuSets
-    pub core_index: u32,      // same physical core = SMT siblings
-    pub llc_index: u32,       // shared L3 = same CCD / cluster
-    pub efficiency_class: u8, // higher = faster core (P-core)
+    /// LogicalProcessorIndex, relative to its processor group.
+    pub index: u32,
+    /// ID for SetProcessDefaultCpuSets.
+    pub cpu_set_id: u32,
+    /// Same value (within a group) = SMT siblings of one physical core.
+    pub core_index: u32,
+    /// LastLevelCacheIndex as reported by the CPU Sets API.
+    pub llc_index: u32,
+    /// Higher = faster core (P-core).
+    pub efficiency_class: u8,
     pub group: u16,
 }
 
+/// One L3 cache and the logical processors that share it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct L3Cache {
+    pub size_bytes: u64,
+    pub group: u16,
+    /// Bit N = logical processor N of `group`.
+    pub mask: u64,
+}
+
+impl L3Cache {
+    fn contains(&self, cpu: &LogicalCpu) -> bool {
+        cpu.group == self.group && cpu.index < 64 && self.mask & (1 << cpu.index) != 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetId {
+    All,
+    NoSmt,
+    PCores,
+    ECores,
+    /// Position in `Topology::l3`.
+    Llc(usize),
+    LargestL3,
+}
+
+impl PresetId {
+    /// Stable identifier, independent of the UI language.
+    pub fn id(self) -> String {
+        match self {
+            Self::All => "all".into(),
+            Self::NoSmt => "no_smt".into(),
+            Self::PCores => "p_cores".into(),
+            Self::ECores => "e_cores".into(),
+            Self::Llc(n) => format!("llc_{n}"),
+            Self::LargestL3 => "largest_l3".into(),
+        }
+    }
+
+    /// Translated name shown to the user.
+    pub fn label(self, i18n: &I18n) -> String {
+        let key = match self {
+            Self::All => "preset.all",
+            Self::NoSmt => "preset.no_smt",
+            Self::PCores => "preset.p_cores",
+            Self::ECores => "preset.e_cores",
+            Self::Llc(n) => return i18n.t_args("preset.llc", &[("index", &n.to_string())]),
+            Self::LargestL3 => "preset.largest_l3",
+        };
+        i18n.t(key).to_owned()
+    }
+}
+
 /// Ready-made selections shown in the UI, only when they make sense on this CPU.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
-    pub id: &'static str, // "all", "p_cores", "e_cores", "no_smt", "llc_0", "largest_l3"
+    pub id: PresetId,
+    /// Logical processor indexes (group 0), ascending.
     pub cpus: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Topology {
+    /// Sorted by (group, index).
     pub cpus: Vec<LogicalCpu>,
+    /// Sorted by (group, first logical processor).
+    pub l3: Vec<L3Cache>,
+}
+
+impl Topology {
+    pub fn new(mut cpus: Vec<LogicalCpu>, mut l3: Vec<L3Cache>) -> Self {
+        cpus.sort_by_key(|c| (c.group, c.index));
+        l3.retain(|c| c.mask != 0);
+        l3.sort_by_key(|c| (c.group, c.mask.trailing_zeros()));
+        Self { cpus, l3 }
+    }
+
     /// More than one processor group (> 64 LP): v1 is read-only there.
-    pub multi_group: bool,
+    pub fn multi_group(&self) -> bool {
+        self.cpus
+            .iter()
+            .map(|c| c.group)
+            .collect::<BTreeSet<_>>()
+            .len()
+            > 1
+    }
+
+    pub fn core_count(&self) -> usize {
+        self.cpus
+            .iter()
+            .map(|c| (c.group, c.core_index))
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// Position in `l3` of the cache this processor uses.
+    pub fn l3_of(&self, cpu: &LogicalCpu) -> Option<usize> {
+        self.l3.iter().position(|c| c.contains(cpu))
+    }
+
+    fn select(&self, keep: impl Fn(&LogicalCpu) -> bool) -> Vec<u32> {
+        self.cpus
+            .iter()
+            .filter(|c| keep(c))
+            .map(|c| c.index)
+            .collect()
+    }
+
+    /// Presets that make sense on this CPU. None with several processor
+    /// groups, because nothing can be applied there.
+    pub fn presets(&self) -> Vec<Preset> {
+        if self.cpus.is_empty() || self.multi_group() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut add = |id, cpus: Vec<u32>| {
+            if !cpus.is_empty() {
+                out.push(Preset { id, cpus });
+            }
+        };
+
+        add(PresetId::All, self.select(|_| true));
+
+        if self.core_count() < self.cpus.len() {
+            let mut seen = BTreeSet::new();
+            let first_of_core = self
+                .cpus
+                .iter()
+                .filter(|c| seen.insert(c.core_index))
+                .map(|c| c.index)
+                .collect();
+            add(PresetId::NoSmt, first_of_core);
+        }
+
+        let classes: BTreeSet<u8> = self.cpus.iter().map(|c| c.efficiency_class).collect();
+        if classes.len() > 1
+            && let Some(&top) = classes.last()
+        {
+            add(PresetId::PCores, self.select(|c| c.efficiency_class == top));
+            add(PresetId::ECores, self.select(|c| c.efficiency_class != top));
+        }
+
+        if self.l3.len() > 1 {
+            for (n, cache) in self.l3.iter().enumerate() {
+                add(PresetId::Llc(n), self.select(|c| cache.contains(c)));
+            }
+        }
+
+        let sizes: BTreeSet<u64> = self.l3.iter().map(|c| c.size_bytes).collect();
+        if sizes.len() > 1
+            && let Some(&largest) = sizes.last()
+        {
+            let cpus = self.select(|c| {
+                self.l3
+                    .iter()
+                    .any(|l| l.size_bytes == largest && l.contains(c))
+            });
+            add(PresetId::LargestL3, cpus);
+        }
+        out
+    }
+
+    /// Text printed by `affix --topology`.
+    pub fn report(&self, i18n: &I18n) -> String {
+        // Writing into a String cannot fail, so the results are ignored.
+        let mut out = String::new();
+        let count = |key: &str, n: usize| i18n.t_args(key, &[("count", &n.to_string())]);
+        let _ = writeln!(out, "{}", count("topology.logical", self.cpus.len()));
+        let _ = writeln!(out, "{}", count("topology.cores", self.core_count()));
+        let groups: BTreeSet<u16> = self.cpus.iter().map(|c| c.group).collect();
+        let _ = writeln!(out, "{}", count("topology.groups", groups.len()));
+
+        let headers = [
+            "topology.col_group",
+            "topology.col_lp",
+            "topology.col_core",
+            "topology.col_set_id",
+            "topology.col_l3",
+            "topology.col_llc",
+            "topology.col_class",
+        ]
+        .map(|key| i18n.t(key));
+        let _ = writeln!(out, "\n{}", headers.join("  "));
+        // Cores are numbered from 0 in the order they appear.
+        let mut cores: Vec<(u16, u32)> = Vec::new();
+        for cpu in &self.cpus {
+            let key = (cpu.group, cpu.core_index);
+            let core = cores.iter().position(|&k| k == key).unwrap_or_else(|| {
+                cores.push(key);
+                cores.len() - 1
+            });
+            let values = [
+                cpu.group.to_string(),
+                cpu.index.to_string(),
+                core.to_string(),
+                cpu.cpu_set_id.to_string(),
+                self.l3_of(cpu).map_or("-".into(), |n| n.to_string()),
+                cpu.llc_index.to_string(),
+                cpu.efficiency_class.to_string(),
+            ];
+            let row: Vec<String> = values
+                .iter()
+                .zip(headers)
+                .map(|(value, header)| format!("{value:>w$}", w = header.chars().count()))
+                .collect();
+            let _ = writeln!(out, "{}", row.join("  "));
+        }
+
+        let _ = writeln!(out, "\n{}", i18n.t("topology.l3_title"));
+        if self.l3.is_empty() {
+            let _ = writeln!(out, "  {}", i18n.t("topology.none"));
+        }
+        for (n, cache) in self.l3.iter().enumerate() {
+            let line = i18n.t_args(
+                "topology.l3_line",
+                &[
+                    ("index", &n.to_string()),
+                    ("size", &(cache.size_bytes / (1024 * 1024)).to_string()),
+                    ("group", &cache.group.to_string()),
+                    ("cpus", &ranges(&bits(cache.mask))),
+                ],
+            );
+            let _ = writeln!(out, "  {line}");
+        }
+
+        let _ = writeln!(out, "\n{}", i18n.t("topology.classes_title"));
+        let classes: BTreeSet<(u8, u16)> = self
+            .cpus
+            .iter()
+            .map(|c| (c.efficiency_class, c.group))
+            .collect();
+        for (class, group) in classes {
+            let cpus = self.select(|c| c.efficiency_class == class && c.group == group);
+            let line = i18n.t_args(
+                "topology.class_line",
+                &[
+                    ("class", &class.to_string()),
+                    ("group", &group.to_string()),
+                    ("cpus", &ranges(&cpus)),
+                ],
+            );
+            let _ = writeln!(out, "  {line}");
+        }
+
+        let _ = writeln!(out, "\n{}", i18n.t("topology.presets_title"));
+        if self.multi_group() {
+            let _ = writeln!(out, "  {}", i18n.t("topology.multi_group"));
+        }
+        for preset in self.presets() {
+            let _ = writeln!(
+                out,
+                "  {} [{}] ({}): {}",
+                preset.id.label(i18n),
+                preset.id.id(),
+                preset.cpus.len(),
+                ranges(&preset.cpus)
+            );
+        }
+        out
+    }
+}
+
+fn bits(mask: u64) -> Vec<u32> {
+    (0..64).filter(|&n| mask & (1 << n) != 0).collect()
+}
+
+/// Compact form of an ascending list: [0, 1, 2, 5] -> "0-2, 5".
+fn ranges(cpus: &[u32]) -> String {
+    cpus.chunk_by(|a, b| a + 1 == *b)
+        .map(|run| match run {
+            [one] => one.to_string(),
+            [first, .., last] => format!("{first}-{last}"),
+            [] => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(windows)]
+pub use win::read;
+
+#[cfg(windows)]
+mod win {
+    use std::mem::{offset_of, size_of};
+
+    use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA};
+    use windows::Win32::System::SystemInformation::{
+        CACHE_RELATIONSHIP, CpuSetInformation, GROUP_AFFINITY, GetLogicalProcessorInformationEx,
+        GetSystemCpuSetInformation, RelationCache, SYSTEM_CPU_SET_INFORMATION,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    use windows::core::{Error, Result};
+
+    use super::{L3Cache, LogicalCpu, Topology};
+
+    /// Reads the topology of this machine. Opens no process.
+    pub fn read() -> Result<Topology> {
+        let cpus = parse_cpu_sets(&cpu_set_buffer()?).ok_or_else(invalid_data)?;
+        let l3 = parse_l3(&cache_buffer()?).ok_or_else(invalid_data)?;
+        if cpus.is_empty() {
+            return Err(invalid_data());
+        }
+        Ok(Topology::new(cpus, l3))
+    }
+
+    fn invalid_data() -> Error {
+        Error::from_hresult(ERROR_INVALID_DATA.to_hresult())
+    }
+
+    fn cpu_set_buffer() -> Result<Vec<u8>> {
+        let mut len = 0u32;
+        // SAFETY: a null buffer of length 0 only asks for the needed size;
+        // `len` is a valid, writable u32.
+        let ok = unsafe { GetSystemCpuSetInformation(None, 0, &mut len, None, None) };
+        if !ok.as_bool() {
+            let error = Error::from_thread();
+            if error.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult() {
+                return Err(error);
+            }
+        }
+        // u64 storage gives the alignment the structure requires.
+        let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
+        let mut written = 0u32;
+        // SAFETY: `buffer` is writable, aligned and at least `len` bytes long.
+        let ok = unsafe {
+            GetSystemCpuSetInformation(
+                Some(buffer.as_mut_ptr().cast()),
+                len,
+                &mut written,
+                None,
+                None,
+            )
+        };
+        if !ok.as_bool() {
+            return Err(Error::from_thread());
+        }
+        Ok(to_bytes(&buffer, written.min(len)))
+    }
+
+    fn cache_buffer() -> Result<Vec<u8>> {
+        let mut len = 0u32;
+        // SAFETY: a null buffer with length 0 only asks for the needed size.
+        let sized = unsafe { GetLogicalProcessorInformationEx(RelationCache, None, &mut len) };
+        if let Err(error) = sized
+            && error.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+        {
+            return Err(error);
+        }
+        let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
+        let mut written = len;
+        // SAFETY: `buffer` is writable, aligned and at least `written` bytes long.
+        unsafe {
+            GetLogicalProcessorInformationEx(
+                RelationCache,
+                Some(buffer.as_mut_ptr().cast()),
+                &mut written,
+            )?;
+        }
+        Ok(to_bytes(&buffer, written.min(len)))
+    }
+
+    fn to_bytes(words: &[u64], len: u32) -> Vec<u8> {
+        words
+            .iter()
+            .flat_map(|w| w.to_ne_bytes())
+            .take(len as usize)
+            .collect()
+    }
+
+    /// Copies a plain-data WinAPI structure out of `bytes`; None if too short.
+    ///
+    /// # Safety
+    /// Every bit pattern must be a valid `T`.
+    unsafe fn read_at<T: Copy>(bytes: &[u8], offset: usize) -> Option<T> {
+        let part = bytes.get(offset..offset.checked_add(size_of::<T>())?)?;
+        // SAFETY: `part` is exactly size_of::<T>() readable bytes, the read is
+        // unaligned, and the caller guarantees any bit pattern is valid.
+        Some(unsafe { part.as_ptr().cast::<T>().read_unaligned() })
+    }
+
+    /// Splits a buffer of variable-sized records using their Size field.
+    /// None when a Size is impossible (the buffer cannot be trusted then).
+    fn records(mut bytes: &[u8], size_offset: usize) -> Option<Vec<&[u8]>> {
+        let mut out = Vec::new();
+        while !bytes.is_empty() {
+            // SAFETY: any bit pattern is a valid u32.
+            let size = unsafe { read_at::<u32>(bytes, size_offset) }? as usize;
+            if size < size_offset + size_of::<u32>() || size > bytes.len() {
+                return None;
+            }
+            let (record, rest) = bytes.split_at(size);
+            out.push(record);
+            bytes = rest;
+        }
+        Some(out)
+    }
+
+    pub(super) fn parse_cpu_sets(bytes: &[u8]) -> Option<Vec<LogicalCpu>> {
+        let mut cpus = Vec::new();
+        for record in records(bytes, offset_of!(SYSTEM_CPU_SET_INFORMATION, Size))? {
+            // SAFETY: integers and unions of integers only. A record shorter
+            // than the structure yields None.
+            let info = unsafe { read_at::<SYSTEM_CPU_SET_INFORMATION>(record, 0) }?;
+            if info.Type != CpuSetInformation {
+                continue;
+            }
+            // SAFETY: Type says the union holds CpuSet.
+            let set = unsafe { info.Anonymous.CpuSet };
+            cpus.push(LogicalCpu {
+                index: set.LogicalProcessorIndex.into(),
+                cpu_set_id: set.Id,
+                core_index: set.CoreIndex.into(),
+                llc_index: set.LastLevelCacheIndex.into(),
+                efficiency_class: set.EfficiencyClass,
+                group: set.Group,
+            });
+        }
+        Some(cpus)
+    }
+
+    pub(super) fn parse_l3(bytes: &[u8]) -> Option<Vec<L3Cache>> {
+        let body = offset_of!(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Anonymous);
+        let masks = body + offset_of!(CACHE_RELATIONSHIP, Anonymous);
+        let mut out = Vec::new();
+        for record in records(
+            bytes,
+            offset_of!(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Size),
+        )? {
+            // SAFETY: any bit pattern is a valid i32.
+            let relationship = unsafe { read_at::<i32>(record, 0) }?;
+            if relationship != RelationCache.0 {
+                continue;
+            }
+            // SAFETY: CACHE_RELATIONSHIP holds integers and integer newtypes only.
+            let cache = unsafe { read_at::<CACHE_RELATIONSHIP>(record, body) }?;
+            if cache.Level != 3 {
+                continue;
+            }
+            // Older Windows leaves GroupCount at 0 and reports one mask.
+            for n in 0..usize::from(cache.GroupCount.max(1)) {
+                // SAFETY: GROUP_AFFINITY holds integers only.
+                let affinity = unsafe {
+                    read_at::<GROUP_AFFINITY>(record, masks + n * size_of::<GROUP_AFFINITY>())
+                }?;
+                out.push(L3Cache {
+                    size_bytes: cache.CacheSize.into(),
+                    group: affinity.Group,
+                    mask: affinity.Mask as u64,
+                });
+            }
+        }
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MB: u64 = 1024 * 1024;
+
+    /// `cores` = (threads, efficiency class), numbered in order.
+    fn cpus(cores: &[(u32, u8)]) -> Vec<LogicalCpu> {
+        let mut out = Vec::new();
+        for &(threads, class) in cores {
+            let first = out.len() as u32;
+            for index in first..first + threads {
+                out.push(LogicalCpu {
+                    index,
+                    cpu_set_id: 256 + index,
+                    core_index: first,
+                    llc_index: 0,
+                    efficiency_class: class,
+                    group: 0,
+                });
+            }
+        }
+        out
+    }
+
+    fn l3(size_mb: u64, mask: u64) -> L3Cache {
+        L3Cache {
+            size_bytes: size_mb * MB,
+            group: 0,
+            mask,
+        }
+    }
+
+    fn ryzen_7800x3d() -> Topology {
+        Topology::new(cpus(&[(2, 0); 8]), vec![l3(96, 0xFFFF)])
+    }
+
+    fn ryzen_7950x3d() -> Topology {
+        // Deliberately unordered: Topology::new sorts the caches.
+        Topology::new(
+            cpus(&[(2, 0); 16]),
+            vec![l3(32, 0xFFFF_0000), l3(96, 0x0000_FFFF)],
+        )
+    }
+
+    fn core_14700k() -> Topology {
+        let mut cores = vec![(2, 1); 8];
+        cores.extend([(1, 0); 12]);
+        Topology::new(cpus(&cores), vec![l3(33, 0x0FFF_FFFF)])
+    }
+
+    fn ids(t: &Topology) -> Vec<String> {
+        t.presets().iter().map(|p| p.id.id()).collect()
+    }
+
+    fn preset(t: &Topology, id: PresetId) -> Vec<u32> {
+        t.presets()
+            .into_iter()
+            .find(|p| p.id == id)
+            .map(|p| p.cpus)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn presets_7800x3d() {
+        let t = ryzen_7800x3d();
+        assert_eq!((t.cpus.len(), t.core_count()), (16, 8));
+        assert_eq!(ids(&t), ["all", "no_smt"]);
+        assert_eq!(preset(&t, PresetId::All), (0..16).collect::<Vec<_>>());
+        assert_eq!(preset(&t, PresetId::NoSmt), [0, 2, 4, 6, 8, 10, 12, 14]);
+    }
+
+    #[test]
+    fn presets_7950x3d() {
+        let t = ryzen_7950x3d();
+        assert_eq!((t.cpus.len(), t.core_count()), (32, 16));
+        assert_eq!(ids(&t), ["all", "no_smt", "llc_0", "llc_1", "largest_l3"]);
+        let vcache: Vec<u32> = (0..16).collect();
+        assert_eq!(preset(&t, PresetId::Llc(0)), vcache);
+        assert_eq!(preset(&t, PresetId::Llc(1)), (16..32).collect::<Vec<_>>());
+        assert_eq!(preset(&t, PresetId::LargestL3), vcache);
+    }
+
+    #[test]
+    fn presets_14700k() {
+        let t = core_14700k();
+        assert_eq!((t.cpus.len(), t.core_count()), (28, 20));
+        assert_eq!(ids(&t), ["all", "no_smt", "p_cores", "e_cores"]);
+        assert_eq!(preset(&t, PresetId::PCores), (0..16).collect::<Vec<_>>());
+        assert_eq!(preset(&t, PresetId::ECores), (16..28).collect::<Vec<_>>());
+        let mut no_smt = vec![0, 2, 4, 6, 8, 10, 12, 14];
+        no_smt.extend(16..28);
+        assert_eq!(preset(&t, PresetId::NoSmt), no_smt);
+    }
+
+    #[test]
+    fn equal_l3_sizes_have_no_largest_preset() {
+        let t = Topology::new(cpus(&[(1, 0); 4]), vec![l3(32, 0b0011), l3(32, 0b1100)]);
+        assert_eq!(ids(&t), ["all", "llc_0", "llc_1"]);
+    }
+
+    #[test]
+    fn several_processor_groups_give_no_presets() {
+        let mut list = cpus(&[(2, 0); 2]);
+        list[2].group = 1;
+        list[3].group = 1;
+        let t = Topology::new(list, Vec::new());
+        assert!(t.multi_group());
+        assert!(t.presets().is_empty());
+        let (i18n, _) = I18n::load(&[]);
+        assert!(t.report(&i18n).contains(i18n.t("topology.multi_group")));
+    }
+
+    #[test]
+    fn report_is_translated() {
+        let (mut i18n, _) = I18n::load(&[]);
+        for lang in ["en", "pl"] {
+            i18n.select(lang, "");
+            let text = ryzen_7950x3d().report(&i18n);
+            assert!(text.contains(&PresetId::LargestL3.label(&i18n)));
+            assert!(text.contains(&PresetId::Llc(1).label(&i18n)));
+            assert!(text.contains("96 MB"));
+            // No untranslated key and no unfilled placeholder.
+            assert!(!text.contains("preset.") && !text.contains("topology."));
+            assert!(!text.contains('{'));
+        }
+    }
+
+    #[test]
+    fn compact_ranges() {
+        assert_eq!(ranges(&[]), "");
+        assert_eq!(ranges(&[0, 1, 2, 5, 7, 8]), "0-2, 5, 7-8");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn broken_size_field_is_rejected() {
+        // Size = 0 would loop forever; Size past the end would over-read.
+        for size in [0u32, 4096] {
+            let mut bytes = [0u8; 32];
+            bytes[..4].copy_from_slice(&size.to_ne_bytes());
+            assert!(win::parse_cpu_sets(&bytes).is_none());
+        }
+        assert!(win::parse_cpu_sets(&[0u8; 3]).is_none());
+        assert!(win::parse_l3(&[0u8; 7]).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_machine_is_readable() {
+        let t = read().expect("topology of the test machine");
+        assert!(!t.cpus.is_empty() && t.core_count() <= t.cpus.len());
+    }
 }
