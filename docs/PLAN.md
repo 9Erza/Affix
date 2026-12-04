@@ -30,7 +30,7 @@ Exceeding the budget is a bug to fix before the next stage. Results are recorded
 ## 4. Architecture
 ```
 affix.exe
-├─ main thread: message loop (tray icon, settings window on demand)
+├─ main thread: message loop (hidden top-level window for the tray icon, settings window on demand)
 └─ watcher thread: one tick every scan_interval_ms, waits on a stop event (instant exit)
 ```
 Modules (`src/`): `config` (TOML, atomic save), `i18n` (languages), `safety` (hard rules, pure logic),

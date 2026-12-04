@@ -51,7 +51,6 @@ impl Outcome {
 
 /// State before the first change, for "Restore all".
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // The fields are read by "Restore all" (stage 5).
 pub struct Baseline {
     pub affinity: u64,
     pub cpu_set_ids: Vec<u32>,
@@ -270,15 +269,16 @@ mod win {
         }
     }
 
+    fn failed(error: Error) -> Outcome {
+        if is(&error, ERROR_ACCESS_DENIED) {
+            Outcome::AccessDenied
+        } else {
+            Outcome::Failed(code(&error))
+        }
+    }
+
     /// Changes the process behind `handle` according to the rule's mode.
     fn change(handle: &Handle, rule: &CompiledRule, system: u64, current: u64) -> Outcome {
-        let failed = |e: Error| {
-            if is(&e, ERROR_ACCESS_DENIED) {
-                Outcome::AccessDenied
-            } else {
-                Outcome::Failed(code(&e))
-            }
-        };
         match rule.mode {
             // Hard limit first; leftover CPU Sets are then removed.
             Mode::Affinity => match handle.set_affinity(rule.mask) {
@@ -377,6 +377,46 @@ mod win {
                     cpu_set_ids,
                 }),
             }
+        }
+
+        fn restore(
+            &mut self,
+            key: &InstanceKey,
+            exe: &str,
+            baseline: &Baseline,
+        ) -> Option<Outcome> {
+            if safety::is_protected_pid(key.pid, std::process::id()) {
+                return Some(Outcome::SkippedProtected);
+            }
+            let rights = PROCESS_QUERY_LIMITED_INFORMATION
+                | PROCESS_SET_LIMITED_INFORMATION
+                | PROCESS_SET_INFORMATION;
+            let handle = match Handle::open(key.pid, rights) {
+                Ok(handle) => handle,
+                Err(e) if is(&e, ERROR_INVALID_PARAMETER) => return None,
+                Err(e) => return Some(failed(e)),
+            };
+            // Same handle for the identity check and the change.
+            match handle.created() {
+                Ok(created) if created == key.created => {}
+                Ok(_) => return None,
+                Err(e) => return Some(failed(e)),
+            }
+            let path = handle.path();
+            if safety::is_refused(exe, path.as_deref(), session_of(key.pid), &self.windows_dir) {
+                return Some(Outcome::SkippedProtected);
+            }
+            // Affinity first: setting it can clear the CPU Sets.
+            if let Err(e) = handle.set_affinity(baseline.affinity) {
+                return Some(failed(e));
+            }
+            let ids = &baseline.cpu_set_ids;
+            Some(
+                match handle.set_cpu_sets((!ids.is_empty()).then_some(ids.as_slice())) {
+                    Ok(()) => Outcome::Applied,
+                    Err(e) => failed(e),
+                },
+            )
         }
 
         fn check(&mut self, key: &InstanceKey, rule: &CompiledRule) -> Drift {

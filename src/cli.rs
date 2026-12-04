@@ -2,7 +2,6 @@
 //! Headless commands: `--watch` and `--inspect <pid>`. All text through i18n.
 
 use std::io::Write as _;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::Duration;
@@ -12,26 +11,14 @@ use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::Threading::SetEvent;
 use windows::core::BOOL;
 
-use crate::config::{self, Config};
 use crate::i18n::I18n;
-use crate::process::{self, WindowsBackend};
-use crate::rules::RuleSet;
-use crate::watcher::{self, Engine, Event, EventKind, MAX_DRIFT_REAPPLIES, StopEvent};
-use crate::{attach_parent_console, system_ui_language, topology};
+use crate::process::{self, Outcome, WindowsBackend};
+use crate::watcher::{self, Control, Engine, Event, EventKind, MAX_DRIFT_REAPPLIES};
+use crate::{app, attach_parent_console, topology};
 
 /// A closed pipe is not worth a panic.
 fn print(line: &str) {
     let _ = writeln!(std::io::stdout(), "{line}");
-}
-
-fn language(setting: &str) -> I18n {
-    let (mut i18n, _) = I18n::load(&[]);
-    i18n.select(setting, &system_ui_language());
-    i18n
-}
-
-fn hresult(error: &windows::core::Error) -> String {
-    format!("0x{:08X}", error.code().0)
 }
 
 /// `affix --watch`. Returns the exit code.
@@ -48,58 +35,32 @@ pub fn watch() -> i32 {
 
 /// Err = translated message for the user.
 fn start_watching() -> Result<(), String> {
-    let i18n = language("auto");
-    let appdata =
-        std::env::var_os("APPDATA").ok_or_else(|| i18n.t("error.no_appdata").to_owned())?;
-    let file: PathBuf = config::path_in(appdata.as_ref());
-    let shown = file.display().to_string();
-    let in_file = |key: &str, i18n: &I18n, detail: String| {
-        i18n.t_args(key, &[("file", &shown), ("detail", &detail)])
-    };
-    let text = std::fs::read_to_string(&file)
-        .map_err(|e| in_file("error.config_read", &i18n, e.to_string()))?;
-    let config =
-        Config::parse(&text).map_err(|e| in_file("error.config_invalid", &i18n, e.to_string()))?;
-    let i18n = language(&config.settings.language);
+    let (system, _) = app::language("auto");
+    let config = app::load_config().map_err(|e| e.message(&system))?;
+    let (i18n, _) = app::language(&config.settings.language);
 
-    let topology_error = |code: String| i18n.t_args("error.topology", &[("code", &code)]);
-    let topology = topology::read().map_err(|e| topology_error(hresult(&e)))?;
-    if topology.multi_group() {
-        return Err(i18n.t("topology.multi_group").to_owned());
+    let compiled = app::compile(&config).map_err(|e| e.message(&i18n))?;
+    for error in &compiled.errors {
+        print(&app::rule_error_line(&i18n, error));
     }
-    // Without the Windows folder the "never changed" rule cannot be checked.
-    let windows_dir = process::windows_dir().ok_or_else(|| topology_error("windir".into()))?;
-    let processors: Vec<(u32, u32)> = topology
-        .cpus
-        .iter()
-        .map(|c| (c.index, c.cpu_set_id))
-        .collect();
-    let (rules, errors) = RuleSet::compile(&config.rules, &processors, &windows_dir);
-    for error in errors {
-        print(&i18n.t_args(
-            "rule_error.line",
-            &[
-                ("number", &error.number.to_string()),
-                ("exe", &error.exe),
-                ("problem", i18n.t(error.problem.key())),
-            ],
-        ));
-    }
+    let rules = compiled.rules;
     if rules.is_empty() {
-        return Err(i18n.t_args("watch.no_rules", &[("file", &shown)]));
+        let shown = app::config_file().map(|f| f.display().to_string());
+        return Err(i18n.t_args("watch.no_rules", &[("file", &shown.unwrap_or_default())]));
     }
 
     let start_error = |detail: String| i18n.t_args("error.start", &[("detail", &detail)]);
-    let stop = Arc::new(StopEvent::new().map_err(|e| start_error(hresult(&e)))?);
-    stop_on_ctrl_c(&stop);
+    let control =
+        Arc::new(Control::new().map_err(|e| start_error(format!("0x{:08X}", e.code().0)))?);
+    stop_on_ctrl_c(&control);
     print(&i18n.t_args("watch.started", &[("count", &rules.len().to_string())]));
 
     let interval = Duration::from_millis(config.settings.scan_interval_ms.into());
     let strings = i18n.clone();
     let thread = watcher::spawn(
         Engine::new(rules, interval),
-        WindowsBackend::new(windows_dir),
-        Arc::clone(&stop),
+        WindowsBackend::new(compiled.windows_dir),
+        Arc::clone(&control),
         move |event| print(&line(&strings, event)),
     )
     .map_err(|e| start_error(e.to_string()))?;
@@ -117,6 +78,8 @@ fn line(i18n: &I18n, event: Result<Event, u32>) -> String {
     };
     let status = match event.kind {
         EventKind::Status(outcome) => outcome.status(i18n),
+        EventKind::Restored(Outcome::Applied) => i18n.t("status.restored").to_owned(),
+        EventKind::Restored(outcome) => outcome.status(i18n),
         EventKind::Reapply(count) => i18n.t_args(
             "watch.reapply",
             &[
@@ -149,8 +112,8 @@ unsafe extern "system" fn on_console_event(_: u32) -> BOOL {
     true.into()
 }
 
-fn stop_on_ctrl_c(stop: &StopEvent) {
-    CTRL_EVENT.store(stop.raw().0, Ordering::SeqCst);
+fn stop_on_ctrl_c(control: &Control) {
+    CTRL_EVENT.store(control.stop_handle().0, Ordering::SeqCst);
     // SAFETY: the handler is a plain function that lives as long as the program.
     // Without it Ctrl+C simply ends the process, which is also safe.
     let _ = unsafe { SetConsoleCtrlHandler(Some(on_console_event), true) };
@@ -159,7 +122,7 @@ fn stop_on_ctrl_c(stop: &StopEvent) {
 /// `affix --inspect <pid>`: read-only. Returns the exit code.
 pub fn inspect(argument: Option<&str>) -> i32 {
     attach_parent_console();
-    let i18n = language("auto");
+    let (i18n, _) = app::language("auto");
     let Some(pid) = argument.and_then(|a| a.parse::<u32>().ok()) else {
         print(i18n.t("error.inspect_usage"));
         return 2;

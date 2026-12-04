@@ -8,7 +8,6 @@
 //!   A file with the code of a built-in language overrides it key by key, so
 //!   users can fix or add translations without rebuilding.
 //! - Fallback chain: active language -> English -> the key itself.
-#![allow(dead_code)] // Stage 3+: remove once the tray and window use it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -57,6 +56,7 @@ impl Catalog {
         self.strings.get(key).map(String::as_str)
     }
 
+    #[allow(dead_code)] // Tests; the settings window (stage 4).
     pub fn keys(&self) -> BTreeSet<&str> {
         self.strings.keys().map(String::as_str).collect()
     }
@@ -128,11 +128,13 @@ impl I18n {
             .unwrap_or(self.fallback);
     }
 
+    #[allow(dead_code)] // Tests; the settings window (stage 4).
     pub fn active_code(&self) -> &str {
         &self.catalogs[self.active].code
     }
 
     /// (code, native name) of every available language, for the settings list.
+    #[allow(dead_code)] // Tests; the settings window (stage 4).
     pub fn languages(&self) -> Vec<(&str, &str)> {
         self.catalogs
             .iter()
@@ -158,6 +160,7 @@ impl I18n {
 }
 
 /// Placeholder names used in a string, e.g. "{count}" -> {"count"}.
+#[allow(dead_code)] // Tests; the settings window (stage 4).
 pub fn placeholders(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut rest = text;

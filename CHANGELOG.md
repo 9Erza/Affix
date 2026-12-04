@@ -19,3 +19,6 @@ All notable changes to Affix are documented here. The format follows
 - `affix --watch`: applies the rules from `config.toml` to running and newly started programs (affinity or CPU Sets), re-applies changed settings up to five times and never touches protected or Windows programs.
 - `affix --inspect <PID>`: shows a process path, affinity and CPU Sets without changing anything.
 - `affix --watch` uses far less CPU while no programs are starting: the full process list is read only when a new process appears, and once a minute.
+- Running `affix.exe` now puts an icon in the tray (menu: Settings, Pause, Restore all, Quit; tooltip with the state) and applies the rules in the background; only one instance runs at a time. The settings window is not there yet.
+- *Pause* and *Restore all* put running programs back to their original settings.
+- A diagnostic log in `%LOCALAPPDATA%\Affix\affix.log` (at most 256 KB plus one older file); user language files in `%APPDATA%\Affix\locales` are now loaded.

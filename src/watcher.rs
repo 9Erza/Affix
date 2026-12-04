@@ -101,11 +101,15 @@ pub trait Backend {
     /// `expected` is the creation time seen earlier; a different one is refused.
     fn apply(&mut self, pid: u32, exe: &str, rules: &RuleSet, expected: Option<u64>) -> Report;
     fn check(&mut self, key: &InstanceKey, rule: &CompiledRule) -> Drift;
+    /// Puts the original state back. None when that instance no longer exists.
+    fn restore(&mut self, key: &InstanceKey, exe: &str, baseline: &Baseline) -> Option<Outcome>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventKind {
     Status(Outcome),
+    /// "Pause" or "Restore all"; `Applied` means the original state is back.
+    Restored(Outcome),
     /// Drift found; this is re-apply number N.
     Reapply(u32),
     Fighting,
@@ -129,6 +133,8 @@ enum State {
         rule: CompiledRule,
     },
     Fighting,
+    /// Put back by "Restore all": left alone until the program restarts.
+    Released,
 }
 
 #[derive(Debug)]
@@ -137,7 +143,7 @@ struct Instance {
     created: Option<u64>,
     state: State,
     reapplies: u32,
-    /// State before the first change. Read by "Restore all" (stage 5).
+    /// State before the first change, for "Pause" and "Restore all".
     baseline: Option<Baseline>,
 }
 
@@ -182,6 +188,35 @@ impl Engine {
         events
     }
 
+    /// Puts every changed instance back (identity verified by the backend).
+    /// `release`: leave them alone until they restart ("Restore all");
+    /// otherwise they are applied again on the next tick ("Pause").
+    pub fn restore(&mut self, release: bool, backend: &mut impl Backend) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.instances.retain(|&pid, instance| {
+            let (Some(created), Some(baseline)) = (instance.created, &instance.baseline) else {
+                return true;
+            };
+            let key = InstanceKey { pid, created };
+            let Some(outcome) = backend.restore(&key, &instance.exe, baseline) else {
+                return false;
+            };
+            events.push(Event {
+                pid,
+                exe: instance.exe.clone(),
+                kind: EventKind::Restored(outcome),
+            });
+            instance.reapplies = 0;
+            instance.state = if release {
+                State::Released
+            } else {
+                State::Pending
+            };
+            true
+        });
+        events
+    }
+
     fn visit(
         &mut self,
         pid: u32,
@@ -204,7 +239,7 @@ impl Engine {
         });
 
         match &mut instance.state {
-            State::Ignored | State::Fighting => return,
+            State::Ignored | State::Fighting | State::Released => return,
             State::Pending => {}
             State::Applied { checked, rule } => {
                 // Checked on the last tick that still keeps the 10 s promise.
@@ -286,52 +321,103 @@ impl Engine {
 }
 
 #[cfg(windows)]
-pub use win::{StopEvent, spawn};
+pub use win::{Control, spawn};
+
+/// Requests from the tray to the watcher thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Put everything back and stop watching.
+    Pause,
+    Resume,
+    RestoreAll,
+}
 
 #[cfg(windows)]
 mod win {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
-    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
+    };
 
-    use super::{Engine, Event, ProcessList};
+    use super::{Command, Engine, Event, ProcessList};
     use crate::process::WindowsBackend;
 
-    /// Manual-reset event that ends the watcher thread at once.
-    pub struct StopEvent(HANDLE);
+    struct Signal(HANDLE);
 
     // SAFETY: an event handle may be used from any thread.
-    unsafe impl Send for StopEvent {}
+    unsafe impl Send for Signal {}
     // SAFETY: signalling and waiting on an event are thread-safe.
-    unsafe impl Sync for StopEvent {}
+    unsafe impl Sync for Signal {}
 
-    impl StopEvent {
-        pub fn new() -> windows::core::Result<Self> {
+    impl Signal {
+        fn new(manual_reset: bool) -> windows::core::Result<Self> {
             // SAFETY: no security attributes and no name.
-            unsafe { CreateEventW(None, true, false, None) }.map(Self)
+            unsafe { CreateEventW(None, manual_reset, false, None) }.map(Self)
         }
 
-        /// For the console control handler; valid while `self` lives.
-        pub fn raw(&self) -> HANDLE {
-            self.0
-        }
-
-        /// True when the thread should stop. A failed wait also stops it,
-        /// so the loop can never spin.
-        fn wait(&self, timeout: Duration) -> bool {
-            let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        fn set(&self) {
             // SAFETY: the handle is open as long as `self` lives.
-            unsafe { WaitForSingleObject(self.0, ms) != WAIT_TIMEOUT }
+            let _ = unsafe { SetEvent(self.0) };
         }
     }
 
-    impl Drop for StopEvent {
+    impl Drop for Signal {
         fn drop(&mut self) {
             // SAFETY: the handle is owned by this value and closed once.
             let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Wakes the watcher thread at once: to stop it, or to run a command.
+    pub struct Control {
+        stop: Signal,
+        wake: Signal,
+        commands: Mutex<Vec<Command>>,
+    }
+
+    impl Control {
+        pub fn new() -> windows::core::Result<Self> {
+            Ok(Self {
+                stop: Signal::new(true)?,
+                wake: Signal::new(false)?,
+                commands: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// For the console control handler; valid while `self` lives.
+        pub fn stop_handle(&self) -> HANDLE {
+            self.stop.0
+        }
+
+        pub fn stop(&self) {
+            self.stop.set();
+        }
+
+        pub fn send(&self, command: Command) {
+            self.commands
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(command);
+            self.wake.set();
+        }
+
+        fn take(&self) -> Vec<Command> {
+            std::mem::take(&mut *self.commands.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+
+        /// None = until woken. True when the thread should stop. A failed
+        /// wait also stops it, so the loop can never spin.
+        fn wait(&self, timeout: Option<Duration>) -> bool {
+            let ms = timeout.map_or(INFINITE, |t| {
+                u32::try_from(t.as_millis()).unwrap_or(INFINITE - 1)
+            });
+            // SAFETY: both handles are open as long as `self` lives.
+            let result = unsafe { WaitForMultipleObjects(&[self.stop.0, self.wake.0], false, ms) };
+            result != WAIT_TIMEOUT && result.0 != WAIT_OBJECT_0.0 + 1
         }
     }
 
@@ -340,7 +426,7 @@ mod win {
     pub fn spawn(
         mut engine: Engine,
         mut backend: WindowsBackend,
-        stop: Arc<StopEvent>,
+        control: Arc<Control>,
         mut sink: impl FnMut(Result<Event, u32>) + Send + 'static,
     ) -> std::io::Result<JoinHandle<()>> {
         thread::Builder::new()
@@ -349,24 +435,51 @@ mod win {
                 let start = Instant::now();
                 let mut snapshot_error: Option<Instant> = None;
                 let mut processes = ProcessList::default();
+                let mut paused = false;
+                let mut stopping = false;
                 loop {
-                    let now = start.elapsed();
-                    match processes.update(crate::process::pids(), now, crate::process::snapshot) {
-                        Ok(list) => engine
-                            .tick(list, now, &mut backend)
-                            .into_iter()
-                            .for_each(|e| sink(Ok(e))),
-                        Err(code) => {
-                            if snapshot_error.is_none_or(|at| at.elapsed() >= super::REPORT_REPEAT)
-                            {
-                                snapshot_error = Some(Instant::now());
-                                sink(Err(code));
+                    // Also run when stopping: a restore asked for just before
+                    // "Quit" must not be lost.
+                    for command in control.take() {
+                        let events = match command {
+                            Command::Pause => {
+                                paused = true;
+                                engine.restore(false, &mut backend)
+                            }
+                            Command::Resume => {
+                                paused = false;
+                                Vec::new()
+                            }
+                            Command::RestoreAll => engine.restore(!paused, &mut backend),
+                        };
+                        events.into_iter().for_each(|e| sink(Ok(e)));
+                    }
+                    if stopping {
+                        break;
+                    }
+                    // Paused: no process list, no wake-ups.
+                    if !paused {
+                        let now = start.elapsed();
+                        match processes.update(
+                            crate::process::pids(),
+                            now,
+                            crate::process::snapshot,
+                        ) {
+                            Ok(list) => engine
+                                .tick(list, now, &mut backend)
+                                .into_iter()
+                                .for_each(|e| sink(Ok(e))),
+                            Err(code) => {
+                                if snapshot_error
+                                    .is_none_or(|at| at.elapsed() >= super::REPORT_REPEAT)
+                                {
+                                    snapshot_error = Some(Instant::now());
+                                    sink(Err(code));
+                                }
                             }
                         }
                     }
-                    if stop.wait(engine.interval) {
-                        break;
-                    }
+                    stopping = control.wait((!paused).then_some(engine.interval));
                 }
             })
     }
@@ -396,6 +509,7 @@ mod tests {
         created: u64,
         applies: Vec<u32>,
         checks: u32,
+        restores: Vec<u32>,
     }
 
     impl Default for Fake {
@@ -406,6 +520,7 @@ mod tests {
                 created: 1,
                 applies: Vec::new(),
                 checks: 0,
+                restores: Vec::new(),
             }
         }
     }
@@ -422,8 +537,16 @@ mod tests {
                 created: Some(self.created),
                 rule: rules.select(exe, None).cloned(),
                 outcome,
-                baseline: None,
+                baseline: Some(Baseline {
+                    affinity: 3,
+                    cpu_set_ids: Vec::new(),
+                }),
             }
+        }
+
+        fn restore(&mut self, key: &InstanceKey, _: &str, _: &Baseline) -> Option<Outcome> {
+            self.restores.push(key.pid);
+            (key.created == self.created).then_some(Outcome::Applied)
         }
 
         fn check(&mut self, _: &InstanceKey, _: &CompiledRule) -> Drift {
@@ -547,6 +670,39 @@ mod tests {
             });
             assert!(taken);
         }
+    }
+
+    #[test]
+    fn pause_restores_and_resume_applies_again() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        run(&mut engine, &mut fake, 0..1);
+        assert_eq!(engine.restore(false, &mut fake).len(), 1);
+        run(&mut engine, &mut fake, 1..2);
+        assert_eq!(fake.restores, [10]);
+        assert_eq!(fake.applies, [10, 10]);
+    }
+
+    #[test]
+    fn restore_all_leaves_the_instance_alone_until_it_restarts() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        run(&mut engine, &mut fake, 0..1);
+        engine.restore(true, &mut fake);
+        fake.drift = Drift::Drifted;
+        assert!(run(&mut engine, &mut fake, 1..20).is_empty());
+        assert_eq!(fake.applies, [10]);
+        engine.tick(&[], TICK * 20, &mut fake);
+        run(&mut engine, &mut fake, 21..22);
+        assert_eq!(fake.applies, [10, 10]);
+    }
+
+    #[test]
+    fn a_gone_instance_is_not_restored() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        run(&mut engine, &mut fake, 0..1);
+        fake.created = 2;
+        assert!(engine.restore(true, &mut fake).is_empty());
+        assert!(engine.restore(true, &mut fake).is_empty());
+        assert_eq!(fake.restores, [10]);
     }
 
     #[test]

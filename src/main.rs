@@ -8,12 +8,17 @@
 // Release builds have no console window; debug builds keep it for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod app;
 mod config;
 mod i18n;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod log;
 mod process;
 mod rules;
 mod safety;
 mod topology;
+#[cfg(windows)]
 mod tray;
 mod ui;
 mod watcher;
@@ -40,8 +45,7 @@ fn main() {
         if let Some(position) = args.iter().position(|a| a == "--inspect") {
             std::process::exit(cli::inspect(args.get(position + 1).map(String::as_str)));
         }
-        // Stage 3+: single instance (named mutex), user locales, tray icon.
-        // See docs/PLAN.md.
+        std::process::exit(tray::run());
     }
 
     #[cfg(not(windows))]
@@ -60,8 +64,7 @@ fn print_topology() -> i32 {
     use std::io::Write as _;
 
     attach_parent_console();
-    let (mut i18n, _) = i18n::I18n::load(&[]);
-    i18n.select("auto", &system_ui_language());
+    let (i18n, _) = app::language("auto");
     let (text, code) = match topology::read() {
         Ok(t) => (t.report(&i18n), 0),
         Err(e) => {
