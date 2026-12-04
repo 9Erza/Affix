@@ -11,6 +11,7 @@
 mod config;
 mod i18n;
 mod process;
+mod rules;
 mod safety;
 mod topology;
 mod tray;
@@ -28,11 +29,19 @@ fn main() {
 
     #[cfg(windows)]
     {
-        if std::env::args().any(|a| a == "--topology") {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let has = |flag: &str| args.iter().any(|a| a == flag);
+        if has("--topology") {
             std::process::exit(print_topology());
         }
-        // Stage 2+: single instance (named mutex), load config and locales,
-        // read topology, start the watcher and the tray icon. See docs/PLAN.md.
+        if has("--watch") {
+            std::process::exit(cli::watch());
+        }
+        if let Some(position) = args.iter().position(|a| a == "--inspect") {
+            std::process::exit(cli::inspect(args.get(position + 1).map(String::as_str)));
+        }
+        // Stage 3+: single instance (named mutex), user locales, tray icon.
+        // See docs/PLAN.md.
     }
 
     #[cfg(not(windows))]
@@ -41,6 +50,9 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+#[cfg(windows)]
+mod cli;
 
 /// `affix --topology`. Returns the exit code.
 #[cfg(windows)]

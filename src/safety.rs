@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Hard safety rules (SECURITY.md). Pure functions without WinAPI, so they
 //! can be tested on any system.
-#![allow(dead_code)] // Stage 2: remove once wired into the watcher.
 
 /// System processes Affix never changes
 /// (extended from PCO's ProcessService.SystemProcessBlacklist).
@@ -67,6 +66,19 @@ pub fn is_under_windows_dir(path: &str, windows_dir: &str) -> bool {
     !w.is_empty() && p.starts_with(&(w + "\\"))
 }
 
+/// PID 0, PID 4 and Affix itself are never touched.
+pub fn is_protected_pid(pid: u32, own: u32) -> bool {
+    pid == 0 || pid == 4 || pid == own
+}
+
+/// Second layer, applied to a running process. Fail-closed: an unknown path or
+/// session cannot be proven harmless.
+pub fn is_refused(name: &str, path: Option<&str>, session: Option<u32>, windows_dir: &str) -> bool {
+    is_protected_name(name)
+        || session.is_none_or(|s| s == 0)
+        || path.is_none_or(|p| is_under_windows_dir(p, windows_dir))
+}
+
 /// Mask from a processor list; None when empty or outside the known processors.
 /// `known` = mask of the group-0 processors visible on this system.
 pub fn mask_from_cpus(cpus: &[u32], known: u64) -> Option<u64> {
@@ -102,6 +114,21 @@ mod tests {
             r"C:\Windows"
         ));
         assert!(!is_under_windows_dir(r"D:\Steam\cs2.exe", r"C:\Windows"));
+    }
+
+    #[test]
+    fn running_processes_are_refused_fail_closed() {
+        let win = r"C:\Windows";
+        let game = Some(r"D:\game.exe");
+        assert!(!is_refused("game.exe", game, Some(1), win));
+        assert!(is_refused("game.exe", game, Some(0), win));
+        assert!(is_refused("game.exe", game, None, win));
+        assert!(is_refused("game.exe", None, Some(1), win));
+        assert!(is_refused("dwm.exe", game, Some(1), win));
+        let inside = Some(r"C:\Windows\System32\charmap.exe");
+        assert!(is_refused("charmap.exe", inside, Some(1), win));
+        assert!(is_protected_pid(0, 9) && is_protected_pid(4, 9) && is_protected_pid(9, 9));
+        assert!(!is_protected_pid(8, 9));
     }
 
     #[test]

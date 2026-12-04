@@ -2,9 +2,15 @@
 //! User configuration (TOML). Atomic save: write `.tmp`, then replace; the
 //! previous file is kept as `.bak`. A damaged file is never silently
 //! overwritten: the `.bak` is loaded and the damaged file is kept aside.
-#![allow(dead_code)] // Stage 2: remove once wired into main.
+
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+/// `%APPDATA%\Affix\config.toml`.
+pub fn path_in(appdata: &Path) -> PathBuf {
+    appdata.join("Affix").join("config.toml")
+}
 
 /// How cores are assigned. The two modes are not interchangeable (docs/PLAN.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +52,7 @@ pub struct Settings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
+    #[allow(dead_code)] // Read when a second format version exists.
     #[serde(default = "default_version")]
     pub version: u32,
     #[serde(default)]

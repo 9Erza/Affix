@@ -288,12 +288,12 @@ impl Topology {
     }
 }
 
-fn bits(mask: u64) -> Vec<u32> {
+pub fn bits(mask: u64) -> Vec<u32> {
     (0..64).filter(|&n| mask & (1 << n) != 0).collect()
 }
 
 /// Compact form of an ascending list: [0, 1, 2, 5] -> "0-2, 5".
-fn ranges(cpus: &[u32]) -> String {
+pub fn ranges(cpus: &[u32]) -> String {
     cpus.chunk_by(|a, b| a + 1 == *b)
         .map(|run| match run {
             [one] => one.to_string(),

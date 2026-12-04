@@ -16,3 +16,5 @@ All notable changes to Affix are documented here. The format follows
   `Set-Version.ps1`, `Check-Repo.ps1`, CI and a draft-release workflow.
 - License: GNU GPL v3 with an author-attribution requirement (`NOTICE.md`).
 - `affix --topology`: lists logical processors, cores, L3 caches, efficiency classes and the presets available on this CPU.
+- `affix --watch`: applies the rules from `config.toml` to running and newly started programs (affinity or CPU Sets), re-applies changed settings up to five times and never touches protected or Windows programs.
+- `affix --inspect <PID>`: shows a process path, affinity and CPU Sets without changing anything.

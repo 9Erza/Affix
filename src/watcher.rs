@@ -1,9 +1,460 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Watcher: ONE process snapshot per tick (CreateToolhelp32Snapshot), name
-//! lookup in a HashMap, changes only for new instances. Drift check every
-//! 10 s, at most 5 re-applies per instance, then stop with the "program keeps
-//! changing its own settings" status. Stage 2.
-#![allow(dead_code)]
+//! Watcher: ONE process snapshot per tick, name lookup in the rule set,
+//! changes only for new instances. Drift check every 10 s, at most 5 re-applies
+//! per instance, then Affix leaves it alone (docs/PLAN.md "Watcher").
+//!
+//! `Engine` is the pure state machine; Windows sits behind `Backend`.
 
-pub const DRIFT_CHECK_SECS: u64 = 10;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use crate::process::{Baseline, InstanceKey, Outcome};
+use crate::rules::{CompiledRule, RuleSet};
+
+pub const DRIFT_CHECK: Duration = Duration::from_secs(10);
 pub const MAX_DRIFT_REAPPLIES: u32 = 5;
+/// The same (exe, reason) problem is reported at most once in this time.
+pub const REPORT_REPEAT: Duration = Duration::from_secs(60);
+
+/// Result of verifying and changing one process on a single handle.
+#[derive(Debug, Clone)]
+pub enum Report {
+    /// The process ended before it could be examined.
+    Gone,
+    /// No rule matches this instance (e.g. a different path).
+    NoRule { created: u64 },
+    Done {
+        /// None when the process could not even be queried.
+        created: Option<u64>,
+        rule: Option<CompiledRule>,
+        outcome: Outcome,
+        /// State read before the change, when one was attempted.
+        baseline: Option<Baseline>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drift {
+    InPlace,
+    Drifted,
+    /// Ended, or the PID now belongs to another process.
+    Gone,
+    Unreadable,
+}
+
+pub trait Backend {
+    /// `expected` is the creation time seen earlier; a different one is refused.
+    fn apply(&mut self, pid: u32, exe: &str, rules: &RuleSet, expected: Option<u64>) -> Report;
+    fn check(&mut self, key: &InstanceKey, rule: &CompiledRule) -> Drift;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventKind {
+    Status(Outcome),
+    /// Drift found; this is re-apply number N.
+    Reapply(u32),
+    Fighting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub pid: u32,
+    pub exe: String,
+    pub kind: EventKind,
+}
+
+#[derive(Debug)]
+enum State {
+    /// No rule matches: never opened again.
+    Ignored,
+    /// Not fully applied yet: retried on the next tick.
+    Pending,
+    Applied {
+        checked: Duration,
+        rule: CompiledRule,
+    },
+    Fighting,
+}
+
+#[derive(Debug)]
+struct Instance {
+    exe: String,
+    created: Option<u64>,
+    state: State,
+    reapplies: u32,
+    /// State before the first change. Read by "Restore all" (stage 5).
+    baseline: Option<Baseline>,
+}
+
+pub struct Engine {
+    rules: RuleSet,
+    interval: Duration,
+    instances: HashMap<u32, Instance>,
+    reported: HashMap<(String, Outcome), Duration>,
+}
+
+impl Engine {
+    pub fn new(rules: RuleSet, interval: Duration) -> Self {
+        Self {
+            rules,
+            interval,
+            instances: HashMap::new(),
+            reported: HashMap::new(),
+        }
+    }
+
+    /// One tick. `snapshot` = (PID, file name) of every process; `now` is the
+    /// time since an arbitrary start.
+    pub fn tick(
+        &mut self,
+        snapshot: &[(u32, String)],
+        now: Duration,
+        backend: &mut impl Backend,
+    ) -> Vec<Event> {
+        let alive: HashSet<(u32, &str)> = snapshot
+            .iter()
+            .map(|(pid, exe)| (*pid, exe.as_str()))
+            .collect();
+        self.instances
+            .retain(|pid, i| alive.contains(&(*pid, i.exe.as_str())));
+
+        let mut events = Vec::new();
+        for (pid, exe) in snapshot {
+            if self.rules.has_name(exe) {
+                self.visit(*pid, exe, now, backend, &mut events);
+            }
+        }
+        events
+    }
+
+    fn visit(
+        &mut self,
+        pid: u32,
+        exe: &str,
+        now: Duration,
+        backend: &mut impl Backend,
+        events: &mut Vec<Event>,
+    ) {
+        let event = |kind| Event {
+            pid,
+            exe: exe.to_owned(),
+            kind,
+        };
+        let instance = self.instances.entry(pid).or_insert_with(|| Instance {
+            exe: exe.to_owned(),
+            created: None,
+            state: State::Pending,
+            reapplies: 0,
+            baseline: None,
+        });
+
+        match &mut instance.state {
+            State::Ignored | State::Fighting => return,
+            State::Pending => {}
+            State::Applied { checked, rule } => {
+                // Checked on the last tick that still keeps the 10 s promise.
+                if now.saturating_sub(*checked) + self.interval <= DRIFT_CHECK {
+                    return;
+                }
+                let Some(created) = instance.created else {
+                    return;
+                };
+                match backend.check(&InstanceKey { pid, created }, rule) {
+                    Drift::InPlace | Drift::Unreadable => {
+                        *checked = now;
+                        return;
+                    }
+                    Drift::Gone => {
+                        self.instances.remove(&pid);
+                        return;
+                    }
+                    Drift::Drifted if instance.reapplies >= MAX_DRIFT_REAPPLIES => {
+                        instance.state = State::Fighting;
+                        events.push(event(EventKind::Fighting));
+                        return;
+                    }
+                    Drift::Drifted => {
+                        instance.reapplies += 1;
+                        events.push(event(EventKind::Reapply(instance.reapplies)));
+                        instance.state = State::Pending;
+                    }
+                }
+            }
+        }
+
+        let outcome = match backend.apply(pid, exe, &self.rules, instance.created) {
+            Report::Gone => {
+                self.instances.remove(&pid);
+                return;
+            }
+            Report::NoRule { created } => {
+                instance.created = Some(created);
+                instance.state = State::Ignored;
+                return;
+            }
+            Report::Done {
+                created,
+                rule,
+                outcome,
+                baseline,
+            } => {
+                instance.created = instance.created.or(created);
+                if instance.baseline.is_none() {
+                    instance.baseline = baseline;
+                }
+                // Only a full success is cached as done.
+                if let (Outcome::Applied, Some(rule)) = (&outcome, rule) {
+                    instance.state = State::Applied { checked: now, rule };
+                }
+                outcome
+            }
+        };
+        // Another process took the PID: start over on the next tick.
+        if outcome == Outcome::IdentityMismatch {
+            self.instances.remove(&pid);
+        }
+        if outcome == Outcome::Applied || self.may_report(exe, &outcome, now) {
+            events.push(event(EventKind::Status(outcome)));
+        }
+    }
+
+    fn may_report(&mut self, exe: &str, outcome: &Outcome, now: Duration) -> bool {
+        self.reported
+            .retain(|_, at| now.saturating_sub(*at) < REPORT_REPEAT);
+        let key = (exe.to_lowercase(), outcome.clone());
+        if self.reported.contains_key(&key) {
+            return false;
+        }
+        self.reported.insert(key, now);
+        true
+    }
+}
+
+#[cfg(windows)]
+pub use win::{StopEvent, spawn};
+
+#[cfg(windows)]
+mod win {
+    use std::sync::Arc;
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    use super::{Engine, Event};
+    use crate::process::WindowsBackend;
+
+    /// Manual-reset event that ends the watcher thread at once.
+    pub struct StopEvent(HANDLE);
+
+    // SAFETY: an event handle may be used from any thread.
+    unsafe impl Send for StopEvent {}
+    // SAFETY: signalling and waiting on an event are thread-safe.
+    unsafe impl Sync for StopEvent {}
+
+    impl StopEvent {
+        pub fn new() -> windows::core::Result<Self> {
+            // SAFETY: no security attributes and no name.
+            unsafe { CreateEventW(None, true, false, None) }.map(Self)
+        }
+
+        /// For the console control handler; valid while `self` lives.
+        pub fn raw(&self) -> HANDLE {
+            self.0
+        }
+
+        /// True when the thread should stop. A failed wait also stops it,
+        /// so the loop can never spin.
+        fn wait(&self, timeout: Duration) -> bool {
+            let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+            // SAFETY: the handle is open as long as `self` lives.
+            unsafe { WaitForSingleObject(self.0, ms) != WAIT_TIMEOUT }
+        }
+    }
+
+    impl Drop for StopEvent {
+        fn drop(&mut self) {
+            // SAFETY: the handle is owned by this value and closed once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Starts the watcher thread. `sink` receives every event; a failed
+    /// snapshot arrives as Err(code), at most once a minute.
+    pub fn spawn(
+        mut engine: Engine,
+        mut backend: WindowsBackend,
+        stop: Arc<StopEvent>,
+        mut sink: impl FnMut(Result<Event, u32>) + Send + 'static,
+    ) -> std::io::Result<JoinHandle<()>> {
+        thread::Builder::new()
+            .name("watcher".into())
+            .spawn(move || {
+                let start = Instant::now();
+                let mut snapshot_error: Option<Instant> = None;
+                loop {
+                    match crate::process::snapshot() {
+                        Ok(list) => engine
+                            .tick(&list, start.elapsed(), &mut backend)
+                            .into_iter()
+                            .for_each(|e| sink(Ok(e))),
+                        Err(code) => {
+                            if snapshot_error.is_none_or(|at| at.elapsed() >= super::REPORT_REPEAT)
+                            {
+                                snapshot_error = Some(Instant::now());
+                                sink(Err(code));
+                            }
+                        }
+                    }
+                    if stop.wait(engine.interval) {
+                        break;
+                    }
+                }
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Mode, Rule};
+
+    const TICK: Duration = Duration::from_secs(2);
+
+    fn rules() -> RuleSet {
+        let rule = Rule {
+            exe: "game.exe".into(),
+            path: None,
+            mode: Mode::Affinity,
+            cpus: vec![0],
+            enabled: true,
+        };
+        RuleSet::compile(&[rule], &[(0, 256), (1, 257)], r"C:\Windows").0
+    }
+
+    struct Fake {
+        outcome: Outcome,
+        drift: Drift,
+        created: u64,
+        applies: Vec<u32>,
+        checks: u32,
+    }
+
+    impl Default for Fake {
+        fn default() -> Self {
+            Self {
+                outcome: Outcome::Applied,
+                drift: Drift::InPlace,
+                created: 1,
+                applies: Vec::new(),
+                checks: 0,
+            }
+        }
+    }
+
+    impl Backend for Fake {
+        fn apply(&mut self, pid: u32, exe: &str, rules: &RuleSet, expected: Option<u64>) -> Report {
+            self.applies.push(pid);
+            let outcome = if expected.is_some_and(|e| e != self.created) {
+                Outcome::IdentityMismatch
+            } else {
+                self.outcome.clone()
+            };
+            Report::Done {
+                created: Some(self.created),
+                rule: rules.select(exe, None).cloned(),
+                outcome,
+                baseline: None,
+            }
+        }
+
+        fn check(&mut self, _: &InstanceKey, _: &CompiledRule) -> Drift {
+            self.checks += 1;
+            self.drift
+        }
+    }
+
+    fn run(engine: &mut Engine, fake: &mut Fake, ticks: std::ops::Range<u32>) -> Vec<EventKind> {
+        let list = [(10, "Game.exe".to_string()), (11, "other.exe".to_string())];
+        ticks
+            .flat_map(|n| engine.tick(&list, TICK * n, fake))
+            .map(|e| e.kind)
+            .collect()
+    }
+
+    #[test]
+    fn applies_a_new_instance_once() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        let events = run(&mut engine, &mut fake, 0..4);
+        assert_eq!(events, [EventKind::Status(Outcome::Applied)]);
+        assert_eq!(fake.applies, [10]);
+        assert_eq!(fake.checks, 0);
+    }
+
+    #[test]
+    fn a_restarted_program_is_applied_again() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        run(&mut engine, &mut fake, 0..1);
+        engine.tick(&[], TICK, &mut fake);
+        run(&mut engine, &mut fake, 2..3);
+        assert_eq!(fake.applies, [10, 10]);
+    }
+
+    #[test]
+    fn drift_is_checked_within_ten_seconds() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        run(&mut engine, &mut fake, 0..5);
+        assert_eq!(fake.checks, 0);
+        run(&mut engine, &mut fake, 5..6);
+        assert_eq!(fake.checks, 1);
+    }
+
+    #[test]
+    fn gives_up_after_five_reapplies() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        fake.drift = Drift::Drifted;
+        let events = run(&mut engine, &mut fake, 0..100);
+        let reapplies = events
+            .iter()
+            .filter(|e| matches!(e, EventKind::Reapply(_)))
+            .count();
+        assert_eq!(reapplies, 5);
+        assert_eq!(events.last(), Some(&EventKind::Fighting));
+        assert_eq!(fake.applies.len(), 6);
+        assert_eq!(fake.checks, 6);
+    }
+
+    #[test]
+    fn failures_are_retried_but_reported_once_a_minute() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        fake.outcome = Outcome::NeedsAdmin;
+        // Ticks at 0..=62 s.
+        let events = run(&mut engine, &mut fake, 0..32);
+        assert_eq!(events.len(), 2);
+        assert_eq!(fake.applies.len(), 32);
+    }
+
+    #[test]
+    fn a_partial_result_is_retried_until_applied() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        fake.outcome = Outcome::Partial("reason.affinity_not_widened");
+        run(&mut engine, &mut fake, 0..2);
+        fake.outcome = Outcome::Applied;
+        run(&mut engine, &mut fake, 2..4);
+        assert_eq!(fake.applies.len(), 3);
+    }
+
+    #[test]
+    fn a_reused_pid_starts_over() {
+        let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
+        fake.outcome = Outcome::AccessDenied;
+        run(&mut engine, &mut fake, 0..1);
+        fake.created = 2;
+        let events = run(&mut engine, &mut fake, 1..2);
+        assert_eq!(events, [EventKind::Status(Outcome::IdentityMismatch)]);
+        fake.outcome = Outcome::Applied;
+        let events = run(&mut engine, &mut fake, 2..3);
+        assert_eq!(events, [EventKind::Status(Outcome::Applied)]);
+    }
+}
