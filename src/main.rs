@@ -10,12 +10,18 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod autostart;
 mod config;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod editor;
+#[cfg(windows)]
+mod elevated;
 mod i18n;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod log;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod paths;
 mod process;
 mod rules;
 mod safety;
@@ -41,6 +47,30 @@ fn main() {
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let has = |flag: &str| args.iter().any(|a| a == flag);
+        let argument = |n: usize| args.get(n).map(String::as_str);
+        // The administrator copy and its helpers (SECURITY.md 8). Decided by
+        // the first argument alone, before any file is touched.
+        match argument(0) {
+            Some("--elevated") => {
+                let in_place = autostart::program_files()
+                    .zip(autostart::current_exe())
+                    .is_some_and(|(files, exe)| autostart::is_elevated_exe(&exe, &files));
+                if !in_place {
+                    std::process::exit(1);
+                }
+                app::set_elevated();
+                std::process::exit(tray::run());
+            }
+            Some("--elevated-install") => {
+                app::set_elevated();
+                std::process::exit(elevated::install(argument(1), argument(2)));
+            }
+            Some("--elevated-remove") => {
+                app::set_elevated();
+                std::process::exit(elevated::remove());
+            }
+            _ => {}
+        }
         if has("--topology") {
             std::process::exit(print_topology());
         }

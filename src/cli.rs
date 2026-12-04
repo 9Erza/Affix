@@ -36,9 +36,13 @@ pub fn watch() -> i32 {
 /// Err = translated message for the user.
 fn start_watching() -> Result<(), String> {
     let (system, _) = app::language("auto");
-    let config = app::load_config().map_err(|e| e.message(&system))?;
+    let loaded = app::load_config().map_err(|e| e.message(&system))?;
+    let config = loaded.config;
     let (i18n, _) = app::language(&config.settings.language);
 
+    if let Some(broken) = &loaded.recovered_from {
+        print(&app::recovered_message(&i18n, broken));
+    }
     let compiled = app::compile(&config).map_err(|e| e.message(&i18n))?;
     for error in &compiled.errors {
         print(&app::rule_error_line(&i18n, error));

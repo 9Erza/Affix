@@ -24,3 +24,7 @@ Wszystkie istotne zmiany w Affix. Format według
 - *Wstrzymaj* i *Przywróć wszystko* przywracają działającym programom pierwotne ustawienia.
 - Dziennik diagnostyczny w `%LOCALAPPDATA%\Affix\affix.log` (najwyżej 256 KB i jeden starszy plik); wczytywane są teraz pliki języków użytkownika z `%APPDATA%\Affix\locales`.
 - `affix.exe` ma ikonę (tymczasową) i informacje o wersji we właściwościach pliku oraz jest ostry na ekranach o wysokim DPI.
+- Przełącznik *Uruchamiaj z Windows* w oknie ustawień (domyślnie wyłączony).
+- Opcjonalny *Autostart jako administrator* (domyślnie wyłączony, jedno potwierdzenie Windows): osobna kopia w `Program Files` z własnymi regułami, dla programów uruchamianych jako administrator.
+- Tryb przenośny: gdy obok `affix.exe` leży pusty plik `affix.portable`, konfiguracja i własne pliki językowe zostają w tym folderze.
+- Uszkodzony plik konfiguracji jest zastępowany kopią zapasową; uszkodzony plik zostaje zachowany, a program o tym informuje.

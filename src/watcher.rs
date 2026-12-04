@@ -267,6 +267,11 @@ impl Engine {
             let Some(outcome) = backend.restore(&key, &instance.exe, baseline) else {
                 return false;
             };
+            // Put back: the next change takes a fresh baseline, so a second
+            // restore cannot undo what the user changed in between.
+            if outcome == Outcome::Applied {
+                instance.baseline = None;
+            }
             events.push(Event {
                 pid,
                 exe: instance.exe.clone(),
@@ -789,6 +794,8 @@ mod tests {
         let (mut engine, mut fake) = (Engine::new(rules(), TICK), Fake::default());
         run(&mut engine, &mut fake, 0..1);
         assert_eq!(engine.restore(false, &mut fake).len(), 1);
+        // Already put back: a reload or "Restore all" must not write again.
+        assert!(engine.restore(false, &mut fake).is_empty());
         run(&mut engine, &mut fake, 1..2);
         assert_eq!(fake.restores, [10]);
         assert_eq!(fake.applies, [10, 10]);

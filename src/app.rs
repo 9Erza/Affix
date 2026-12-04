@@ -3,22 +3,43 @@
 //! rules. Messages for the user are translated; details for the log are not.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, Loaded, ReadError};
 use crate::i18n::I18n;
+use crate::paths::{self, Mode};
 use crate::rules::{RuleError, RuleSet};
 use crate::{process, system_ui_language, topology};
 
 /// A user locale file larger than this is not read.
 const MAX_LOCALE_BYTES: u64 = 256 * 1024;
 
-fn appdata() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(PathBuf::from)
+static MODE: OnceLock<Mode> = OnceLock::new();
+
+fn detect(elevated: bool) -> Mode {
+    let exe = std::env::current_exe().ok();
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    paths::detect(
+        elevated,
+        exe.as_deref().and_then(Path::parent),
+        var("APPDATA"),
+        var("LOCALAPPDATA"),
+    )
 }
 
-/// Contents of `%APPDATA%\Affix\locales\*.toml`, in name order.
+/// Which folders this process uses; decided once.
+pub fn mode() -> &'static Mode {
+    MODE.get_or_init(|| detect(false))
+}
+
+/// For the administrator copy and its helpers; call before anything else.
+pub fn set_elevated() {
+    let _ = MODE.set(detect(true));
+}
+
+/// Contents of the user's `locales\*.toml`, in name order.
 fn user_locales() -> Vec<String> {
-    let Some(folder) = appdata().map(|a| a.join("Affix").join("locales")) else {
+    let Some(folder) = mode().locales_dir() else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(folder) else {
@@ -72,19 +93,31 @@ impl LoadError {
 
 /// Where the config file is expected.
 pub fn config_file() -> Option<PathBuf> {
-    appdata().map(|a| config::path_in(&a))
+    mode().config_file()
 }
 
-pub fn load_config() -> Result<Config, LoadError> {
+fn seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The config; a damaged file is replaced by its backup.
+pub fn load_config() -> Result<Loaded, LoadError> {
     let file = config_file().ok_or(LoadError::NoAppdata)?;
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(LoadError::Missing(file));
-        }
-        Err(e) => return Err(LoadError::Read(file, e.to_string())),
-    };
-    Config::parse(&text).map_err(|e| LoadError::Invalid(file, e.message().to_owned()))
+    config::read(&file, seconds()).map_err(|e| match e {
+        ReadError::Missing => LoadError::Missing(file),
+        ReadError::Read(detail) => LoadError::Read(file, detail),
+        ReadError::Invalid(detail) => LoadError::Invalid(file, detail),
+    })
+}
+
+/// `error.config_broken` for a recovery.
+pub fn recovered_message(i18n: &I18n, broken: &Path) -> String {
+    i18n.t_args(
+        "error.config_broken",
+        &[("file", &broken.display().to_string())],
+    )
 }
 
 /// Saves atomically: `.tmp`, then `ReplaceFileW`; the previous file stays as
@@ -100,10 +133,7 @@ pub fn save_config(config: &Config) -> Result<(), String> {
     if let Ok(old) = std::fs::read(&file)
         && std::str::from_utf8(&old).map_or(true, |t| Config::parse(t).is_err())
     {
-        let seconds = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let broken = file.with_extension(format!("toml.broken-{seconds}"));
+        let broken = config::broken_name(&file, seconds());
         std::fs::write(broken, old).map_err(io)?;
     }
     let temp = file.with_extension("toml.tmp");

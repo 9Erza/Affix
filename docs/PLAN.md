@@ -93,7 +93,20 @@ Sources: `GetSystemCpuSetInformation` (ID, LP, core, LLC index, efficiency class
 ### Permissions
 Affix runs as a normal user. A process started as administrator or protected by an anti-cheat may deny access:
 the status becomes `status.needs_admin` or `status.access_denied`, never a workaround. An optional elevated
-autostart (Task Scheduler) is stage 5 and needs the owner's decision.
+autostart (Task Scheduler) is approved (owner, 2026-12-04), off by default; see "Autostart".
+
+### Autostart
+Two switches in the rules page, both off by default.
+- *Start with Windows*: value `Affix` = quoted path of the running `.exe` in
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Shown as on only when it names this `.exe`.
+- *Autostart as administrator* (rules: SECURITY.md 8). The unelevated process runs itself with the `runas` verb:
+  `--elevated-install <DOMAIN\user> <config file>` or `--elevated-remove`. The helper checks the user, reads the
+  config once into memory, asks to confirm the listed rules, copies itself and writes that config to
+  `Program Files\Affix` (admin-only), writes the task XML there and imports it with `System32\schtasks.exe`.
+  `autostart.user` (the user name) marks it as on. Success turns *Start with Windows* off. The task runs
+  `affix.exe --elevated`; that mode takes every file from its own folder. Removal deletes the task and the files
+  (a running `.exe` stays). Pure parts (task XML, location check, folders) are tested; the live task is the
+  owner's test 10.
 
 ## 5. Stages
 | Stage | Scope | Done when |
@@ -117,3 +130,8 @@ autostart (Task Scheduler) is stage 5 and needs the owner's decision.
 8. CS2: the same demo 3× without and 3× with the rule, PresentMon or CapFrameX, compare average FPS and 1 % low.
    The result is recorded in the project log; the README never promises gains.
 9. (from stage 3) Switch Windows display language PL ↔ EN with `language = "auto"` → tray and window follow.
+10. Administrator autostart (owner only, needs UAC): turn it on, confirm the rule list; check
+    `Program Files\Affix`, sign out and in, a rule applies to Notepad run as administrator; without administrator
+    rights `schtasks /Change /TN "Affix elevated autostart" /DISABLE` and writing into the folder are denied; a
+    second start of a normal Affix opens the elevated window; *Browse* and links are off; turning it off removes
+    the task.

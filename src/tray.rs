@@ -24,14 +24,14 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-    GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW,
-    LoadImageW, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
-    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WNDCLASSW,
-    WS_OVERLAPPED,
+    AllowSetForegroundWindow, AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetMessageW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
+    LoadIconW, LoadImageW, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_NULL, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
@@ -122,11 +122,12 @@ fn stamp() -> String {
 }
 
 fn open_log() -> Log {
-    let folder = std::env::var_os("LOCALAPPDATA")
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
-        .join("Affix");
+    // The administrator copy never writes outside its own folder.
+    let file = app::mode()
+        .log_file()
+        .unwrap_or_else(|| std::env::temp_dir().join("Affix").join("affix.log"));
     let profile = std::env::var("USERPROFILE").ok();
-    Log::new(folder.join("affix.log"), profile)
+    Log::new(file, profile)
 }
 
 /// Milliseconds since this process was created.
@@ -326,7 +327,11 @@ impl Tray {
     /// Reads the configuration and puts it to use. Returns what the user
     /// should be told, if anything.
     fn load(&self) -> Option<String> {
-        let config = app::load_config();
+        let mut recovered = None;
+        let config = app::load_config().map(|loaded| {
+            recovered = loaded.recovered_from;
+            loaded.config
+        });
         let setting = config
             .as_ref()
             .map_or("auto", |c| c.settings.language.as_str());
@@ -338,6 +343,16 @@ impl Tray {
                 .write(&stamp(), &format!("user locale skipped: {first}"));
         }
         self.active.borrow_mut().i18n = i18n.clone();
+        let recovered = recovered.map(|broken| {
+            self.log.write(
+                &stamp(),
+                &format!(
+                    "config was damaged: backup loaded, damaged file kept as {}",
+                    broken.display()
+                ),
+            );
+            app::recovered_message(&i18n, &broken)
+        });
         let config = match config {
             Ok(config) => config,
             // A first start: nothing to watch yet.
@@ -360,7 +375,7 @@ impl Tray {
             let active = self.active.borrow();
             // Only the language or theme changed: leave the instances alone.
             if !active.broken && active.source == source {
-                return None;
+                return recovered;
             }
         }
         let compiled = match app::compile(&config) {
@@ -395,7 +410,8 @@ impl Tray {
             active.source = source;
         }
         match started {
-            Ok(()) => rejected,
+            // One notification: the recovery matters more.
+            Ok(()) => recovered.or(rejected),
             Err(detail) => {
                 self.log
                     .write(&stamp(), &format!("watcher not started: {detail}"));
@@ -607,6 +623,16 @@ pub fn run() -> i32 {
             None
         }
     };
+    if app::mode().elevated() {
+        // A normal second start may ask for the settings; nothing else.
+        // SAFETY: constant string.
+        let message = unsafe { RegisterWindowMessageW(SHOW_SETTINGS) };
+        // SAFETY: our own window, no output structure.
+        if let Err(e) = unsafe { ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None) }
+        {
+            log.write(&stamp(), &format!("message filter not set: {e}"));
+        }
+    }
     let tray = Tray {
         log: Arc::clone(&log),
         icon: load_icon(instance),

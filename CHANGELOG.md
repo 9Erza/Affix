@@ -24,3 +24,7 @@ All notable changes to Affix are documented here. The format follows
 - *Pause* and *Restore all* put running programs back to their original settings.
 - A diagnostic log in `%LOCALAPPDATA%\Affix\affix.log` (at most 256 KB plus one older file); user language files in `%APPDATA%\Affix\locales` are now loaded.
 - `affix.exe` has an icon (temporary), version information in its file properties, and is sharp on high-DPI screens.
+- *Start with Windows* switch in the settings window (off by default).
+- Optional *Autostart as administrator* (off by default, one Windows confirmation): a separate copy in `Program Files` with its own rules, for programs that run as administrator.
+- Portable mode: with an empty `affix.portable` file next to `affix.exe`, the configuration and user language files stay in that folder.
+- A damaged configuration file is replaced by its backup; the damaged file is kept and you are told.

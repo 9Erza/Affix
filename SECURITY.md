@@ -50,7 +50,9 @@ public issue. You will get an answer as soon as possible; a fix is released with
 ## 6. System and data
 
 - No network: no HTTP requests, no updater, no telemetry. (Links in the About screen only open the default browser after a click.)
-- No services, scheduled tasks or registry entries except the optional autostart in `HKCU\...\Run`.
+- No services, scheduled tasks or registry entries except the two optional autostarts, both off by default and
+  switched only by the user: a value in `HKCU\...\Run`, or one scheduled task for the administrator autostart
+  (section 8).
 - No system settings are changed (power plan, registry tweaks, BCD, services).
 - Logs contain only file names, PIDs and error codes; user-profile paths are shortened to `%USERPROFILE%`.
 - Configuration is saved atomically with a `.bak` copy.
@@ -61,3 +63,26 @@ Affix does what *Set affinity* in Task Manager does: it changes scheduling setti
 never touches game memory. We cannot guarantee that no anti-cheat will react. Access denied means a status
 and nothing more, never an attempt to bypass it. No text in the app or the documentation may promise
 "safe for VAC/FACEIT" or similar.
+
+## 8. Optional administrator autostart
+
+A task that starts with administrator rights must not run, load or trust anything that a program without those
+rights can replace. Otherwise any program of the user could gain administrator rights through Affix.
+
+- Enabling it needs one Windows (UAC) confirmation. Affix then copies `affix.exe` into `Program Files\Affix`,
+  writable by administrators only, and the task *Affix elevated autostart* (at sign-in of that user, highest
+  rights) runs only that copy. Paths come from Windows APIs, never from environment variables.
+- The administrator copy has its **own configuration** in the same folder. It starts as a copy of your rules,
+  which are listed for you to confirm in the elevated process; later changes of your normal configuration do not
+  reach it. Edit its rules in its own settings window.
+- The elevated copy never reads or writes the user's folders: no configuration, language files or log from
+  `%APPDATA%`, `%LOCALAPPDATA%` or next to a portable copy. Its log is in `Program Files\Affix`.
+- In the elevated copy *Browse* (the file picker loads other programs' extensions) and the links on the About
+  screen are turned off. `affix.exe --elevated` refuses to start from any other folder.
+- The only message it accepts from programs without administrator rights is "show the settings window".
+- The task is not available when the confirmation is given with a different account than yours.
+- Limit: enabling trusts the `affix.exe` you are running at that moment, like running any installer. Enable it
+  only with a copy you trust. An update of Affix does not update the administrator copy: turn the switch off and
+  on again.
+- Everything in sections 1–7 applies to the elevated copy too. Starting Affix by hand with *Run as
+  administrator* is not this mode: it uses your normal configuration, at your own decision.

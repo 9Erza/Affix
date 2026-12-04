@@ -54,7 +54,7 @@ use crate::rules::RuleSet;
 use crate::theme::{self, Palette};
 use crate::topology::{self, Topology};
 use crate::watcher::{Control, Live, LiveState};
-use crate::{VERSION, app, process};
+use crate::{VERSION, app, autostart, elevated, process};
 
 const CLASS: PCWSTR = w!("9Erza.Affix.Settings");
 /// Resource ID of the program icon.
@@ -62,6 +62,11 @@ const ICON_RESOURCE: usize = 1;
 const WM_REBUILD: u32 = WM_APP + 10;
 const WM_BROWSED: u32 = WM_APP + 12;
 const WM_RETHEME: u32 = WM_APP + 11;
+/// The UAC helper finished; wParam = `AUTOSTART_*`.
+const WM_AUTOSTART: u32 = WM_APP + 13;
+const AUTOSTART_ON: usize = 1;
+const AUTOSTART_OFF: usize = 2;
+const AUTOSTART_UNCHANGED: usize = 3;
 const STATUS_TIMER: usize = 1;
 
 // Control IDs (stable: test scripts use them). 1 = IDOK, 2 = IDCANCEL.
@@ -71,6 +76,8 @@ const ID_RULES: u16 = 100;
 const ID_ADD_RUNNING: u16 = 101;
 const ID_BROWSE: u16 = 102;
 const ID_REMOVE: u16 = 103;
+const ID_AUTOSTART: u16 = 104;
+const ID_AUTOSTART_ADMIN: u16 = 105;
 const ID_ENABLED: u16 = 110;
 const ID_BIND_PATH: u16 = 111;
 const ID_CPU_SETS: u16 = 120;
@@ -152,6 +159,11 @@ struct State {
     /// Positions in `programs` shown in the list.
     shown: Vec<usize>,
     statuses: Vec<String>,
+    /// "Start with Windows" and the administrator one, as Windows has them.
+    autostart: bool,
+    admin: bool,
+    /// A UAC helper is running.
+    waiting: bool,
 }
 
 impl State {
@@ -440,8 +452,12 @@ pub fn open(host: Host) -> Result<(), String> {
     // SAFETY: a complete structure. Failure here means "already registered".
     unsafe { RegisterClassExW(&class) };
 
+    let mut recovered = None;
     let (config, broken, problem) = match app::load_config() {
-        Ok(config) => (config, false, None),
+        Ok(loaded) => {
+            recovered = loaded.recovered_from;
+            (loaded.config, false, None)
+        }
         Err(app::LoadError::Missing(_)) => (Config::default(), false, None),
         Err(e) => (Config::default(), true, Some(e)),
     };
@@ -468,6 +484,17 @@ pub fn open(host: Host) -> Result<(), String> {
     WINDOW.with(|w| w.set(window.0 as isize));
 
     let mut message = problem.map(|e| (e.message(&i18n), true));
+    if message.is_none() {
+        message = match &recovered {
+            Some(file) => Some((app::recovered_message(&i18n, file), true)),
+            None if app::mode().elevated() => Some((i18n.t("ui.elevated_note").to_owned(), false)),
+            None => None,
+        };
+    }
+    if recovered.is_some() {
+        // SAFETY: a message without pointers.
+        let _ = unsafe { PostMessageW(Some(host.tray), host.reload, WPARAM(0), LPARAM(0)) };
+    }
     let topology = topology::read().unwrap_or_else(|e| {
         let code = error(e);
         message = Some((i18n.t_args("error.topology", &[("code", &code)]), true));
@@ -491,6 +518,9 @@ pub fn open(host: Host) -> Result<(), String> {
         filter: String::new(),
         shown: Vec::new(),
         statuses: Vec::new(),
+        autostart: autostart::run_enabled(),
+        admin: app::mode().elevated() || autostart::elevated_enabled(),
+        waiting: false,
     };
     if let Some(control) = &state.host.control {
         control.publish(true);
@@ -993,7 +1023,11 @@ fn rules_page(s: &State, p: &mut Builder) -> i32 {
 
     // Left column.
     p.label(t("ui.rules"), Kind::Heading, (MARGIN, MARGIN, LEFT, 18));
-    let buttons = height - BAR - 3 * 36 - 8;
+    // The administrator copy has no "Start with Windows" of its own.
+    let elevated = app::mode().elevated();
+    let checks = if elevated { 1 } else { 2 };
+    let autostarts = height - BAR - checks * 26 - 6;
+    let buttons = autostarts - 3 * 36 - 4;
     let rows = s.items.iter().map(|i| rule_row(s, i)).collect();
     let place = (MARGIN, MARGIN + 22, LEFT, buttons - MARGIN - 32);
     let list = p.list(ID_RULES, rows, 42, WS_TABSTOP.0, place);
@@ -1014,14 +1048,41 @@ fn rules_page(s: &State, p: &mut Builder) -> i32 {
             buttons + n as i32 * 36,
             LEFT,
         );
-        if id == ID_REMOVE {
-            // SAFETY: our own control.
-            let _ = unsafe { EnableWindow(button, s.selected.is_some()) };
-        }
+        let enabled = match id {
+            ID_REMOVE => s.selected.is_some(),
+            // The file picker would load other programs' extensions.
+            ID_BROWSE => !elevated,
+            _ => true,
+        };
+        // SAFETY: our own control.
+        let _ = unsafe { EnableWindow(button, enabled) };
     }
+    let mut y = autostarts + 2;
+    if !elevated {
+        let on = s.autostart && !s.admin;
+        p.check(t("ui.autostart"), ID_AUTOSTART, on, MARGIN, y);
+        // Two starts at sign-in would race.
+        enable(p.window, ID_AUTOSTART, !s.admin && !s.waiting);
+        y += 26;
+    }
+    p.check(
+        t("ui.autostart_admin"),
+        ID_AUTOSTART_ADMIN,
+        s.admin,
+        MARGIN,
+        y,
+    );
+    enable(p.window, ID_AUTOSTART_ADMIN, !s.waiting);
 
     bottom_bar(s, p, height);
     height
+}
+
+fn enable(window: HWND, id: u16, on: bool) {
+    if let Some(control) = item(window, id) {
+        // SAFETY: our own control.
+        let _ = unsafe { EnableWindow(control, on) };
+    }
 }
 
 fn presets(s: &State, p: &Builder, x: i32, mut y: i32) -> i32 {
@@ -1286,7 +1347,10 @@ fn about_page(s: &State, p: &mut Builder) -> i32 {
     let mut at = x;
     for (n, (key, _)) in LINKS.iter().enumerate() {
         let width = p.button_width(t(key));
-        p.button(t(key), ID_LINK + n as u16, Kind::Link, at, 252, width);
+        let id = ID_LINK + n as u16;
+        p.button(t(key), id, Kind::Link, at, 252, width);
+        // A browser must not be started with administrator rights.
+        enable(p.window, id, !app::mode().elevated());
         at += width + 8;
     }
     p.frame((0, height - BAR, WIDTH, 1));
@@ -1433,7 +1497,7 @@ pub fn browse_process(owner: Option<&str>) -> i32 {
     use std::io::Write as _;
 
     let owner = owner.and_then(|v| v.parse::<isize>().ok()).unwrap_or(0);
-    let setting = app::load_config().map_or_else(|_| "auto".into(), |c| c.settings.language);
+    let setting = app::load_config().map_or_else(|_| "auto".into(), |l| l.config.settings.language);
     let i18n = app::language(&setting).0;
     let picked = browse(
         HWND(owner as *mut _),
@@ -1451,6 +1515,10 @@ pub fn browse_process(owner: Option<&str>) -> i32 {
 fn start_browse(window: HWND) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
 
+    // Disabled button or not: never from the administrator copy.
+    if app::mode().elevated() {
+        return Ok(());
+    }
     if BROWSING.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
@@ -1510,6 +1578,9 @@ fn browse(window: HWND, title: &str, filter: &str) -> Option<String> {
 }
 
 fn open_link(window: HWND, url: &str) {
+    if app::mode().elevated() {
+        return;
+    }
     let url = wide(url);
     // SAFETY: NUL-terminated strings; opens the default browser.
     unsafe {
@@ -1522,6 +1593,89 @@ fn open_link(window: HWND, url: &str) {
             SW_SHOWNORMAL,
         )
     };
+}
+
+/// The "Start with Windows" switch.
+fn toggle_autostart(s: &mut State, on: bool) {
+    s.message = Some(match autostart::set_run(on) {
+        Ok(()) if on => (s.i18n.t("ui.autostart_on").to_owned(), false),
+        Ok(()) => (s.i18n.t("ui.autostart_off").to_owned(), false),
+        Err(detail) => autostart_error(s, &detail),
+    });
+    s.autostart = autostart::run_enabled();
+}
+
+fn autostart_error(s: &State, detail: &str) -> (String, bool) {
+    let text = s.i18n.t_args("ui.autostart_failed", &[("detail", detail)]);
+    (text, true)
+}
+
+/// The administrator switch: a UAC helper does the work (SECURITY.md 8).
+fn toggle_admin(s: &mut State, on: bool) {
+    // The administrator copy is already elevated and removes itself directly.
+    if app::mode().elevated() {
+        s.message = Some(match autostart::remove() {
+            Ok(()) => {
+                s.admin = false;
+                (s.i18n.t("ui.admin_off").to_owned(), false)
+            }
+            Err(detail) => autostart_error(s, &detail),
+        });
+        return;
+    }
+    let parameters = if on {
+        let user = autostart::user_name();
+        let config = app::config_file().and_then(|f| f.into_os_string().into_string().ok());
+        // Windows paths and account names cannot hold a quote.
+        let (Some(user), Some(config)) = (user, config) else {
+            s.message = Some(autostart_error(s, "GetUserNameExW"));
+            return;
+        };
+        format!("--elevated-install \"{user}\" \"{config}\"")
+    } else {
+        "--elevated-remove".into()
+    };
+    let raw = s.window.0 as isize;
+    let started = std::thread::Builder::new()
+        .name("autostart".into())
+        .spawn(move || {
+            let result = match autostart::run_elevated(raw, &parameters) {
+                Ok(code) if code == elevated::DONE as u32 && on => AUTOSTART_ON,
+                Ok(code) if code == elevated::DONE as u32 => AUTOSTART_OFF,
+                // Cancelled, or the helper already said what went wrong.
+                _ => AUTOSTART_UNCHANGED,
+            };
+            // SAFETY: a message without pointers; harmless if the window is gone.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(raw as *mut _)),
+                    WM_AUTOSTART,
+                    WPARAM(result),
+                    LPARAM(0),
+                )
+            };
+        });
+    match started {
+        Ok(_) => {
+            s.waiting = true;
+            s.message = Some((s.i18n.t("ui.admin_waiting").to_owned(), false));
+        }
+        Err(e) => s.message = Some(autostart_error(s, &e.to_string())),
+    }
+}
+
+fn autostart_finished(s: &mut State, result: usize) {
+    s.waiting = false;
+    s.admin = autostart::elevated_enabled();
+    s.message = None;
+    if result == AUTOSTART_ON {
+        // The task replaces the ordinary autostart.
+        let _ = autostart::set_run(false);
+        s.message = Some((s.i18n.t("ui.admin_on").to_owned(), false));
+    } else if result == AUTOSTART_OFF {
+        s.message = Some((s.i18n.t("ui.admin_off").to_owned(), false));
+    }
+    s.autostart = autostart::run_enabled();
 }
 
 fn command(window: HWND, id: u16, code: u32) {
@@ -1587,6 +1741,15 @@ fn command(window: HWND, id: u16, code: u32) {
                 s.programs = process::programs(&s.windows_dir);
                 s.filter.clear();
                 s.page = Page::Picker;
+                true
+            }
+            (ID_AUTOSTART | ID_AUTOSTART_ADMIN, BN_CLICKED) => {
+                let on = item(window, id).is_some_and(|c| send(c, BM_GETCHECK, 0, 0) == 1);
+                if id == ID_AUTOSTART {
+                    toggle_autostart(s, on);
+                } else {
+                    toggle_admin(s, on);
+                }
                 true
             }
             (ID_REMOVE, BN_CLICKED) => {
@@ -2058,6 +2221,12 @@ fn handle(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                     render(s);
                 });
             }
+        }
+        WM_AUTOSTART => {
+            with_state(|s| {
+                autostart_finished(s, w.0);
+                render(s);
+            });
         }
         WM_REBUILD => {
             with_state(render);

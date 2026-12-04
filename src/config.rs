@@ -117,6 +117,69 @@ impl Config {
     }
 }
 
+/// A config file read from disk; `recovered_from` = where a damaged file went
+/// after its `.bak` took its place.
+#[derive(Debug)]
+pub struct Loaded {
+    pub config: Config,
+    pub recovered_from: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum ReadError {
+    /// There is no config file (yet).
+    Missing,
+    Read(String),
+    /// Damaged, and no usable backup.
+    Invalid(String),
+}
+
+fn parse_bytes(bytes: &[u8]) -> Result<Config, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    Config::parse(text).map_err(|e| e.message().to_owned())
+}
+
+/// Reads the file. A damaged one is renamed to `config.toml.broken-<seconds>`
+/// and replaced by a copy of `config.toml.bak`, when that can be used.
+pub fn read(file: &Path, seconds: u64) -> Result<Loaded, ReadError> {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ReadError::Missing),
+        Err(e) => return Err(ReadError::Read(e.to_string())),
+    };
+    let detail = match parse_bytes(&bytes) {
+        Ok(config) => {
+            return Ok(Loaded {
+                config,
+                recovered_from: None,
+            });
+        }
+        Err(detail) => detail,
+    };
+    let backup = file.with_extension("toml.bak");
+    let Some(config) = std::fs::read(&backup)
+        .ok()
+        .and_then(|b| parse_bytes(&b).ok())
+    else {
+        return Err(ReadError::Invalid(detail));
+    };
+    let broken = broken_name(file, seconds);
+    if std::fs::rename(file, &broken).is_err() {
+        return Err(ReadError::Invalid(detail));
+    }
+    // If the copy fails, the backup stays and the next save writes the file.
+    let _ = std::fs::copy(&backup, file);
+    Ok(Loaded {
+        config,
+        recovered_from: Some(broken),
+    })
+}
+
+/// `config.toml.broken-<seconds>`.
+pub fn broken_name(file: &Path, seconds: u64) -> PathBuf {
+    file.with_extension(format!("toml.broken-{seconds}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +203,31 @@ mod tests {
         cfg.settings.theme = "dark".into();
         assert_eq!(Config::parse(&cfg.to_toml().unwrap()).unwrap(), cfg);
         assert_eq!(Config::default().settings.theme, "auto");
+    }
+
+    #[test]
+    fn a_damaged_file_is_replaced_by_its_backup() {
+        let folder = std::env::temp_dir().join(format!("affix-config-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("config.toml");
+        let backup = folder.join("config.toml.bak");
+        assert!(matches!(read(&file, 1), Err(ReadError::Missing)));
+
+        std::fs::write(&file, b"[[rule]\xff").unwrap();
+        assert!(matches!(read(&file, 1), Err(ReadError::Invalid(_))));
+        std::fs::write(&backup, "also broken [").unwrap();
+        assert!(matches!(read(&file, 1), Err(ReadError::Invalid(_))));
+
+        let good = "[settings]\nlanguage = \"pl\"\n";
+        std::fs::write(&backup, good).unwrap();
+        let loaded = read(&file, 7).unwrap();
+        let broken = folder.join("config.toml.broken-7");
+        assert_eq!(loaded.config.settings.language, "pl");
+        assert_eq!(loaded.recovered_from.as_deref(), Some(broken.as_path()));
+        assert_eq!(std::fs::read(broken).unwrap(), b"[[rule]\xff");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), good);
+        assert!(read(&file, 8).unwrap().recovered_from.is_none());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
