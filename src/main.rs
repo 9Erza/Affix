@@ -50,6 +50,9 @@ fn main() {
         let argument = |n: usize| args.get(n).map(String::as_str);
         // The administrator copy and its helpers (SECURITY.md 8). Decided by
         // the first argument alone, before any file is touched.
+        if argument(0).is_some_and(|a| a.starts_with("--elevated")) {
+            system_libraries_only();
+        }
         match argument(0) {
             Some("--elevated") => {
                 let in_place = autostart::program_files()
@@ -98,6 +101,21 @@ fn main() {
 
 #[cfg(windows)]
 mod cli;
+
+/// Libraries loaded from now on, also by Windows itself, come from System32:
+/// never from the folder of the `.exe`, which the UAC helper shares with
+/// programs that have no administrator rights (build.rs does the imports).
+#[cfg(windows)]
+fn system_libraries_only() {
+    use windows::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
+    // SAFETY: no pointers.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_err() {
+        // Fail closed: no elevated work with an open search path.
+        std::process::exit(1);
+    }
+}
 
 /// `affix --topology`. Returns the exit code.
 #[cfg(windows)]

@@ -58,6 +58,32 @@ fn main() {
     // --- 3. Windows resources ---------------------------------------------
     if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         resources(root, Path::new(&out_dir), &file_version);
+        if env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc") {
+            link();
+        }
+    }
+}
+
+/// How `affix.exe` finds code (SECURITY.md 8).
+fn link() {
+    // DLLs the program imports come from System32 only
+    // (LOAD_LIBRARY_SEARCH_SYSTEM32), never from the folder of the `.exe`: the
+    // UAC helper runs from a folder any program of the user can write to.
+    let mut args = vec!["/DEPENDENTLOADFLAG:0x800".to_owned()];
+    // The VC runtime is linked in; the Universal CRT stays the one of Windows.
+    // So no Visual C++ redistributable is needed.
+    for lib in ["msvcrt", "vcruntime", "libucrt"] {
+        args.push(format!("/NODEFAULTLIB:{lib}.lib"));
+    }
+    for lib in ["libcmt", "libvcruntime", "ucrt"] {
+        args.push(format!("/DEFAULTLIB:{lib}.lib"));
+    }
+    // `secur32` is not a "known DLL" and has dependencies that are not either:
+    // loaded on first use, after `main` has restricted the search path.
+    args.push("/DELAYLOAD:secur32.dll".to_owned());
+    args.push("delayimp.lib".to_owned());
+    for arg in args {
+        println!("cargo:rustc-link-arg-bins={arg}");
     }
 }
 

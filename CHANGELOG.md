@@ -28,3 +28,4 @@ All notable changes to Affix are documented here. The format follows
 - Optional *Autostart as administrator* (off by default, one Windows confirmation): a separate copy in `Program Files` with its own rules, for programs that run as administrator.
 - Portable mode: with an empty `affix.portable` file next to `affix.exe`, the configuration and user language files stay in that folder.
 - A damaged configuration file is replaced by its backup; the damaged file is kept and you are told.
+- `affix.exe` needs no Visual C++ redistributable; DLL files placed next to it are not loaded in place of Windows ones.
