@@ -29,7 +29,8 @@
 # 1. On a clean, up-to-date main with green CI
 powershell -ExecutionPolicy Bypass -File tools\Set-Version.ps1 -Version 0.2.0
 
-# 2. Fill docs\release-notes\0.2.0.md and 0.2.0.pl.md, then
+# 2. Fill docs\release-notes\0.2.0.md and 0.2.0.pl.md, check the README "early development" and
+#    "Download" texts, then
 powershell -ExecutionPolicy Bypass -File tools\Check-Repo.ps1
 cargo test
 
@@ -40,7 +41,8 @@ git tag -a v0.2.0 -m "Affix 0.2.0"
 git push origin main v0.2.0
 ```
 
-The **Release** workflow builds `Affix-0.2.0-win-x64.zip` and `SHA256SUMS.txt` and creates a **draft** release.
+The **Release** workflow builds `Affix-0.2.0-win-x64.zip` and `SHA256SUMS.txt` and creates a **draft** release
+whose text is the English notes followed by the Polish ones.
 Open it on GitHub, read it once more and press *Publish*.
 
 A local test package without publishing: `powershell -ExecutionPolicy Bypass -File tools\Build-Portable.ps1`.
