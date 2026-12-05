@@ -17,7 +17,7 @@ while using almost nothing itself.
 [![License](https://img.shields.io/badge/license-GPL--3.0-2EA44F?style=flat-square)](NOTICE.md)
 ![Version](https://img.shields.io/badge/version-0.1.0--beta.2-EAB45D?style=flat-square)
 
-[Download](#download) · [Features](#features) · [Safety](#safety-and-anti-cheat) · [Build](#build-from-source) · [Support the project](https://buymeacoffee.com/9erza)
+[Website](https://erza.studio/affix/) · [Download](#download) · [Features](#features) · [Safety](#safety-and-anti-cheat) · [Build](#build-from-source) · [Support the project](https://buymeacoffee.com/9erza)
 
 </div>
 
@@ -165,6 +165,7 @@ Made by **[Eryk / 9Erza](https://github.com/9Erza)** · **[erza.studio](https://
 - Source code: <https://github.com/9Erza/Affix>
 - Developer: <https://github.com/9Erza>
 - Website: <https://erza.studio>
+- Affix page: <https://erza.studio/affix/>
 - Support development (voluntary): <https://buymeacoffee.com/9erza>
 
 If Affix saves you a few frames, a coffee keeps it going. ☕

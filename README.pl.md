@@ -17,7 +17,7 @@ a sam nie zużywa prawie nic.
 [![Licencja](https://img.shields.io/badge/licencja-GPL--3.0-2EA44F?style=flat-square)](NOTICE.pl.md)
 ![Wersja](https://img.shields.io/badge/version-0.1.0--beta.2-EAB45D?style=flat-square)
 
-[Pobieranie](#pobieranie) · [Funkcje](#funkcje) · [Bezpieczeństwo](#bezpieczeństwo-i-anticheaty) · [Budowanie](#budowanie-ze-źródeł) · [Wesprzyj projekt](https://buymeacoffee.com/9erza)
+[Strona](https://erza.studio/affix/) · [Pobieranie](#pobieranie) · [Funkcje](#funkcje) · [Bezpieczeństwo](#bezpieczeństwo-i-anticheaty) · [Budowanie](#budowanie-ze-źródeł) · [Wesprzyj projekt](https://buymeacoffee.com/9erza)
 
 </div>
 
@@ -165,6 +165,7 @@ Autor: **[Eryk / 9Erza](https://github.com/9Erza)** · **[erza.studio](https://e
 - Kod źródłowy: <https://github.com/9Erza/Affix>
 - Autor na GitHubie: <https://github.com/9Erza>
 - Strona: <https://erza.studio>
+- Strona Affix: <https://erza.studio/affix/>
 - Wsparcie (dobrowolne): <https://buymeacoffee.com/9erza>
 
 Jeśli Affix dał Ci kilka klatek więcej, kawa pomoże go rozwijać. ☕
