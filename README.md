@@ -65,7 +65,7 @@ These are hard limits: every release is measured against them.
   - **Affinity** — a hard limit; the program runs *only* on the selected cores.
 - **Adapts to your CPU** — per-rule switches *No E cores* and *No HT/SMT*, a box for every L3 cache (CCD) that
   selects its cores with one click, 3D V-Cache and LP-E cores labelled when they can be told apart. You only see
-  what your processor has. `affix.exe --topology > cpu.txt` writes the layout, handy for bug reports.
+  what your processor has. [Send us your layout](#help-test-processors).
 - **Self-healing** — if a game resets its own settings, Affix re-applies them (at most 5 times, then it backs off).
 - **One-click restore** — pause Affix or put every running program back exactly as it was.
 - **Tray icon and a small settings window** — pick a running program or an `.exe`, click processors, see what was applied.
@@ -109,6 +109,21 @@ No tool can guarantee that every anti-cheat accepts this. Full details: [SECURIT
 
 Not available yet. The first release will be a portable `.zip` with a SHA-256 checksum on
 [GitHub Releases](https://github.com/9Erza/Affix/releases). Requirements: **Windows 10 or 11, 64-bit**.
+
+## Help test processors
+
+Affix has been tried on one processor only (AMD Ryzen 7 7800X3D). If you run it on another one, especially an Intel
+processor with P and E cores or an AMD processor with two CCDs, please send its layout, also when everything works.
+In PowerShell, in the folder with `affix.exe`:
+
+```powershell
+.\affix.exe --topology | Out-File cpu.txt -Encoding utf8
+notepad cpu.txt
+```
+
+Attach the contents of `cpu.txt` to a
+[processor report](https://github.com/9Erza/Affix/issues/new?template=cpu-topology.yml). The file holds the Affix
+version, the processor name and its cores and caches.
 
 ## Build from source
 

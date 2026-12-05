@@ -65,8 +65,7 @@ To twarde limity: każde wydanie jest z nimi porównywane.
   - **Affinity**: twardy limit, program działa *tylko* na wybranych rdzeniach.
 - **Dopasowanie do procesora**: przełączniki *Bez rdzeni E* i *Bez HT/SMT* w każdej regule, ramka dla każdej
   pamięci L3 (CCD), która jednym kliknięciem wybiera jej rdzenie, oraz oznaczenia 3D V-Cache i rdzeni LP-E, gdy da
-  się je rozpoznać. Widzisz tylko to, co ma Twój procesor. `affix.exe --topology > cpu.txt` zapisuje układ procesora,
-  przydatny w zgłoszeniach błędów.
+  się je rozpoznać. Widzisz tylko to, co ma Twój procesor. [Przyślij nam jego układ](#pomóż-sprawdzić-procesory).
 - **Samonaprawa**: jeśli gra sama zmieni swoje ustawienia, Affix je przywróci (maksymalnie 5 razy, potem odpuszcza).
 - **Przywracanie jednym kliknięciem**: wstrzymaj Affix albo przywróć wszystkie programy do stanu sprzed zmian.
 - **Ikona w zasobniku i małe okno ustawień**: wybierz działający program albo plik `.exe`, kliknij procesory
@@ -109,6 +108,21 @@ Jeśli gra albo anticheat odmówi dostępu, Affix to pokaże i odpuści, nigdy n
 
 Jeszcze niedostępne. Pierwsze wydanie będzie przenośnym plikiem `.zip` z sumą kontrolną SHA-256 na
 [stronie wydań](https://github.com/9Erza/Affix/releases). Wymagania: **Windows 10 lub 11, 64-bit**.
+
+## Pomóż sprawdzić procesory
+
+Affix był sprawdzony tylko na jednym procesorze (AMD Ryzen 7 7800X3D). Jeśli uruchamiasz go na innym, zwłaszcza
+Intelu z rdzeniami P i E albo AMD z dwoma CCD, przyślij układ procesora, także gdy wszystko działa.
+W PowerShellu, w folderze z `affix.exe`:
+
+```powershell
+.\affix.exe --topology | Out-File cpu.txt -Encoding utf8
+notepad cpu.txt
+```
+
+Zawartość `cpu.txt` dołącz do
+[zgłoszenia o procesorze](https://github.com/9Erza/Affix/issues/new?template=cpu-topology.yml). Plik zawiera wersję
+Affix, nazwę procesora oraz jego rdzenie i pamięci podręczne.
 
 ## Budowanie ze źródeł
 

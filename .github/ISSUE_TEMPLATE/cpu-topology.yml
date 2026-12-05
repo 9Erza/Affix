@@ -1,0 +1,43 @@
+name: Processor report / Raport o procesorze
+description: Send the processor layout seen by Affix. / Przyślij układ procesora widziany przez Affix.
+title: "[CPU] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Polish. This page is public: do not add names, e-mail addresses, user names or file paths.
+
+        Pisz po polsku albo po angielsku. Ta strona jest publiczna: nie dodawaj imion, adresów e-mail, nazw użytkownika ani ścieżek do plików.
+
+        PowerShell, in the Affix folder / w folderze Affix:
+
+        ```powershell
+        .\affix.exe --topology | Out-File cpu.txt -Encoding utf8
+        notepad cpu.txt
+        ```
+  - type: textarea
+    id: topology
+    attributes:
+      label: Contents of cpu.txt / Zawartość cpu.txt
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version / Wersja Windows
+      placeholder: Windows 11 24H2
+  - type: dropdown
+    id: matches
+    attributes:
+      label: Do cores and caches match your processor? / Czy rdzenie i pamięci podręczne zgadzają się z Twoim procesorem?
+      options:
+        - "Yes / Tak"
+        - "No / Nie"
+        - "I don't know / Nie wiem"
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What looks wrong or did not work? / Co wygląda źle albo nie działa?
