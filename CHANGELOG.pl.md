@@ -29,3 +29,4 @@ Wszystkie istotne zmiany w Affix. Format według
 - Tryb przenośny: gdy obok `affix.exe` leży pusty plik `affix.portable`, konfiguracja i własne pliki językowe zostają w tym folderze.
 - Uszkodzony plik konfiguracji jest zastępowany kopią zapasową; uszkodzony plik zostaje zachowany, a program o tym informuje.
 - `affix.exe` nie wymaga pakietu Visual C++ Redistributable; pliki DLL położone obok niego nie są wczytywane zamiast tych z Windows.
+- Paczka przenośna zawiera licencje składników innych autorów i dokumenty, do których prowadzi README.
