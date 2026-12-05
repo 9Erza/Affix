@@ -3,7 +3,10 @@
 //! contrast. Only documented calls; nothing from uxtheme.
 
 use windows::Win32::Foundation::{COLORREF, HWND};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     COLOR_3DFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
@@ -18,11 +21,18 @@ use windows::core::{BOOL, w};
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
+    /// High contrast: system colours, every box outlined.
+    pub contrast: bool,
     pub window: COLORREF,
-    /// Lists, edit boxes, buttons.
+    /// Sidebar, cards, fields.
     pub surface: COLORREF,
+    /// Buttons and processor cells.
+    pub control: COLORREF,
     pub hover: COLORREF,
     pub pressed: COLORREF,
+    /// The chosen row or segment.
+    pub selected: COLORREF,
+    pub on_selected: COLORREF,
     pub border: COLORREF,
     pub text: COLORREF,
     pub dim: COLORREF,
@@ -40,13 +50,17 @@ const fn rgb(hex: u32) -> COLORREF {
 
 const LIGHT: Palette = Palette {
     dark: false,
-    window: rgb(0xF3F4F6),
+    contrast: false,
+    window: rgb(0xF5F6F8),
     surface: rgb(0xFFFFFF),
-    hover: rgb(0xEAEDF2),
-    pressed: rgb(0xDDE2EA),
-    border: rgb(0xC9CED6),
+    control: rgb(0xE9EBEF),
+    hover: rgb(0xDFE2E8),
+    pressed: rgb(0xD2D6DE),
+    selected: rgb(0xE5F2F0),
+    on_selected: rgb(0x16181D),
+    border: rgb(0xDADDE3),
     text: rgb(0x16181D),
-    dim: rgb(0x5C6370),
+    dim: rgb(0x626976),
     accent: rgb(0x0F6E66),
     accent_hover: rgb(0x0C5C55),
     on_accent: rgb(0xFFFFFF),
@@ -56,16 +70,20 @@ const LIGHT: Palette = Palette {
 
 const DARK: Palette = Palette {
     dark: true,
-    window: rgb(0x1E1F22),
-    surface: rgb(0x2A2C31),
-    hover: rgb(0x34373E),
-    pressed: rgb(0x40444C),
-    border: rgb(0x464A53),
+    contrast: false,
+    window: rgb(0x151619),
+    surface: rgb(0x1E2024),
+    control: rgb(0x2B2E34),
+    hover: rgb(0x353941),
+    pressed: rgb(0x40444E),
+    selected: rgb(0x1F3432),
+    on_selected: rgb(0xECEEF1),
+    border: rgb(0x32353C),
     text: rgb(0xECEEF1),
-    dim: rgb(0xA3A9B4),
+    dim: rgb(0x9BA1AD),
     accent: rgb(0x3CC8B4),
-    accent_hover: rgb(0x58D6C4),
-    on_accent: rgb(0x07211E),
+    accent_hover: rgb(0x5DD7C5),
+    on_accent: rgb(0x05201D),
     warning: rgb(0xF0B455),
     error: rgb(0xFF8F86),
 };
@@ -92,10 +110,14 @@ fn high_contrast() -> Option<Palette> {
     let sys = |index: SYS_COLOR_INDEX| COLORREF(unsafe { GetSysColor(index) });
     Some(Palette {
         dark: false,
+        contrast: true,
         window: sys(COLOR_WINDOW),
         surface: sys(COLOR_WINDOW),
+        control: sys(COLOR_WINDOW),
         hover: sys(COLOR_3DFACE),
         pressed: sys(COLOR_3DFACE),
+        selected: sys(COLOR_HIGHLIGHT),
+        on_selected: sys(COLOR_HIGHLIGHTTEXT),
         border: sys(COLOR_BTNTEXT),
         text: sys(COLOR_WINDOWTEXT),
         dim: sys(COLOR_GRAYTEXT),
@@ -139,9 +161,9 @@ pub fn palette(setting: &str) -> Palette {
     if dark { DARK } else { LIGHT }
 }
 
-/// Dark or light title bar.
-pub fn title_bar(window: HWND, dark: bool) {
-    let value = BOOL::from(dark);
+/// Dark or light title bar; on Windows 11 in the colours of the window.
+pub fn title_bar(window: HWND, palette: &Palette) {
+    let value = BOOL::from(palette.dark);
     // SAFETY: the attribute is a BOOL of the given size. Older Windows
     // refuses it and keeps the light title bar.
     let _ = unsafe {
@@ -152,4 +174,25 @@ pub fn title_bar(window: HWND, dark: bool) {
             size_of::<BOOL>() as u32,
         )
     };
+    let default = COLORREF(DWMWA_COLOR_DEFAULT);
+    let colors = if palette.contrast {
+        [default, default]
+    } else {
+        [palette.window, palette.text]
+    };
+    for (attribute, color) in [DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR]
+        .into_iter()
+        .zip(colors)
+    {
+        // SAFETY: the attribute is a COLORREF of the given size. Windows 10
+        // refuses it and keeps its own colours.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                window,
+                attribute,
+                (&raw const color).cast(),
+                size_of::<COLORREF>() as u32,
+            )
+        };
+    }
 }

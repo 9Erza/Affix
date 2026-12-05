@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Draws assets/affix.ico (standard library only).
+"""Draws assets/affix.ico and assets/affix.png, the README logo (standard library only).
 
 A dark teal tile with four processor cores, two of them selected. Core edges
 fall on whole pixels at every size, so small sizes stay sharp; only the rounded
@@ -118,6 +118,9 @@ def main():
     target = Path(__file__).resolve().parent.parent / "assets" / "affix.ico"
     target.write_bytes(out)
     print(f"{target}: {len(out)} bytes")
+    logo = target.with_suffix(".png")
+    logo.write_bytes(png(render(256)))
+    print(f"{logo}: {logo.stat().st_size} bytes")
 
 
 if __name__ == "__main__":

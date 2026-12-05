@@ -14,6 +14,8 @@ mod app;
 mod autostart;
 mod config;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod draw;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod editor;
 #[cfg(windows)]
 mod elevated;

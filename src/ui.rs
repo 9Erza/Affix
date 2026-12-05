@@ -18,13 +18,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontIndirectW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET,
-    DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject,
-    DrawFocusRect, DrawTextW, EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, FrameRect, GetDC,
-    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LOGFONTW, LineTo, MoveToEx,
-    PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
-    ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection,
+    CreateFontIndirectW, CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS, DRAW_TEXT_FORMAT,
+    DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW,
+    EndPaint, FW_NORMAL, FW_SEMIBOLD, GetDC, GetTextExtentPoint32W, GetTextFaceW, HBRUSH, HDC,
+    HFONT, HGDIOBJ, InvalidateRect, LOGFONTW, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME,
+    RDW_INVALIDATE, RedrawWindow, ReleaseDC, SRCCOPY, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
@@ -37,17 +38,22 @@ use windows::Win32::UI::Controls::Dialogs::{
 use windows::Win32::UI::Controls::{
     CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED, CDIS_SHOWKEYBOARDCUES,
     CDRF_DODEFAULT, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, EM_SETSEL, NM_CUSTOMDRAW, NMCUSTOMDRAW,
-    NMHDR, ODS_SELECTED,
+    NMHDR, ODS_SELECTED, SetWindowTheme, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW,
+    TTM_SETMARGIN, TTM_SETMAXTIPWIDTH, TTM_SETTIPBKCOLOR, TTM_SETTIPTEXTCOLOR, TTS_ALWAYSTIP,
+    TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, PWSTR, w};
 
 use crate::config::{Config, Mode};
+use crate::draw::{Area, Canvas, Icon};
 use crate::editor::{self, CoreKind, Item};
 use crate::i18n::I18n;
 use crate::rules::RuleSet;
@@ -86,19 +92,28 @@ const ID_PRESET: u16 = 130;
 const ID_LP: u16 = 200;
 const ID_STATUS: u16 = 300;
 const ID_LANGUAGE: u16 = 400;
-const ID_THEME: u16 = 410; // auto, light, dark
+const ID_THEME: u16 = 410;
 const ID_ABOUT: u16 = 420;
 const ID_FILTER: u16 = 500;
 const ID_PROGRAMS: u16 = 501;
 const ID_PICK: u16 = 502;
 const ID_LINK: u16 = 600;
+const ID_LINKS: u16 = 610;
 /// Labels have no commands; they only need distinct IDs for their colour.
 const ID_LABEL: u16 = 1000;
 
-const THEMES: [(&str, &str); 3] = [
-    ("auto", "ui.theme_auto"),
-    ("light", "ui.theme_light"),
-    ("dark", "ui.theme_dark"),
+/// In the order the theme button goes through them.
+const THEMES: [(&str, &str, Icon); 3] = [
+    ("auto", "ui.theme_auto", Icon::Monitor),
+    ("light", "ui.theme_light", Icon::Sun),
+    ("dark", "ui.theme_dark", Icon::Moon),
+];
+
+/// The icons behind the corner button: position in `LINKS`, tooltip, icon.
+const CORNER: [(u16, &str, Icon); 3] = [
+    (3, "about.support", Icon::Coffee),
+    (0, "ui.link_repo_short", Icon::Branch),
+    (2, "ui.link_site", Icon::Globe),
 ];
 
 const LINKS: [(&str, &str); 4] = [
@@ -109,14 +124,20 @@ const LINKS: [(&str, &str); 4] = [
 ];
 
 // Logical (96 DPI) sizes.
-const WIDTH: i32 = 900;
-const MIN_HEIGHT: i32 = 600;
-const MARGIN: i32 = 20;
-const LEFT: i32 = 230;
-const RIGHT_X: i32 = MARGIN + LEFT + 20;
-const BAR: i32 = 64;
+const WIDTH: i32 = 960;
+const MIN_HEIGHT: i32 = 640;
+const MARGIN: i32 = 28;
+/// The tinted column with the rules, and the space inside it.
+const SIDEBAR: i32 = 272;
+const PAD: i32 = 16;
+const LEFT: i32 = SIDEBAR - 2 * PAD;
+const RIGHT_X: i32 = SIDEBAR + MARGIN;
+const BAR: i32 = 72;
+const BUTTON: i32 = 34;
+/// Icon buttons are squares.
+const SQUARE: i32 = 36;
 /// Width of one core column in the processor grid.
-const CORE_STEP: i32 = 42;
+const CORE_STEP: i32 = 46;
 
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(
     WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_CLIPCHILDREN.0,
@@ -164,6 +185,8 @@ struct State {
     admin: bool,
     /// A UAC helper is running.
     waiting: bool,
+    /// The corner button shows the links.
+    links_open: bool,
 }
 
 impl State {
@@ -179,16 +202,34 @@ enum Kind {
     Heading,
     Title,
     Dim,
+    /// A dim word centred over a processor column.
+    Caption,
     Warning,
     Error,
     Button,
     Primary,
+    /// A button without a fill of its own.
+    Ghost,
+    /// Drawn as a switch.
     Check,
-    /// A choice in a segmented control.
-    Toggle,
+    /// A choice in a segmented control; where its ends are.
+    Segment {
+        first: bool,
+        last: bool,
+    },
     /// A logical processor.
     Cpu,
     Link,
+    Icon(Icon),
+}
+
+/// A box painted on the window background.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Sidebar,
+    Card,
+    /// Holds the edit box.
+    Field,
 }
 
 /// One owner-drawn list row.
@@ -217,6 +258,7 @@ struct Fonts {
     normal: HFONT,
     bold: HFONT,
     small: HFONT,
+    heading: HFONT,
     title: HFONT,
 }
 
@@ -225,6 +267,7 @@ struct Look {
     palette: Palette,
     window_brush: HBRUSH,
     surface_brush: HBRUSH,
+    control_brush: HBRUSH,
     dpi: u32,
     fonts: Fonts,
     kinds: RefCell<HashMap<u16, Kind>>,
@@ -232,7 +275,11 @@ struct Look {
     marks: RefCell<HashMap<u16, String>>,
     lists: RefCell<HashMap<u16, Vec<Row>>>,
     /// Boxes (physical pixels) painted on the background.
-    frames: RefCell<Vec<RECT>>,
+    frames: RefCell<Vec<(RECT, Tone)>>,
+    /// Where each control starts, to know what is behind it.
+    places: RefCell<HashMap<u16, (i32, i32)>>,
+    /// The program icon painted on the About page: (x, y, side) in pixels.
+    logo: Cell<Option<(i32, i32, i32)>>,
 }
 
 impl Look {
@@ -252,35 +299,71 @@ impl Look {
             )
         };
         let base = metrics.lfMessageFont;
-        let font = |points: i32, weight: u32| {
-            let logical = LOGFONTW {
-                lfHeight: -(points * dpi as i32 / 72),
+        // `size` in logical pixels. Segoe UI Variable is the Windows 11 face;
+        // without it the message font of the system is used.
+        let font = |size: i32, weight: u32, face: &str| {
+            let mut logical = LOGFONTW {
+                lfHeight: -(size * dpi as i32 / 96),
                 lfWidth: 0,
                 lfWeight: weight as i32,
                 lfCharSet: DEFAULT_CHARSET,
                 ..base
             };
+            logical.lfFaceName = [0; 32];
+            for (to, from) in logical.lfFaceName.iter_mut().zip(face.encode_utf16()) {
+                *to = from;
+            }
+            // SAFETY: a complete structure.
+            let made = unsafe { CreateFontIndirectW(&logical) };
+            if has_face(made, face) {
+                return made;
+            }
+            // SAFETY: created above and never selected.
+            let _ = unsafe { DeleteObject(made.into()) };
+            logical.lfFaceName = base.lfFaceName;
             // SAFETY: a complete structure.
             unsafe { CreateFontIndirectW(&logical) }
         };
+        let (body, display) = ("Segoe UI Variable Text", "Segoe UI Variable Display");
         // SAFETY: plain colour values.
         let brush = |color: COLORREF| unsafe { CreateSolidBrush(color) };
         Rc::new(Self {
             palette,
             window_brush: brush(palette.window),
             surface_brush: brush(palette.surface),
+            control_brush: brush(palette.control),
             dpi,
             fonts: Fonts {
-                normal: font(9, FW_NORMAL.0),
-                bold: font(9, FW_SEMIBOLD.0),
-                small: font(7, FW_NORMAL.0),
-                title: font(13, FW_SEMIBOLD.0),
+                normal: font(14, FW_NORMAL.0, body),
+                bold: font(14, FW_SEMIBOLD.0, body),
+                small: font(11, FW_NORMAL.0, "Segoe UI Variable Small"),
+                heading: font(12, FW_SEMIBOLD.0, body),
+                title: font(22, FW_SEMIBOLD.0, display),
             },
             kinds: RefCell::default(),
             marks: RefCell::default(),
             lists: RefCell::default(),
             frames: RefCell::default(),
+            places: RefCell::default(),
+            logo: Cell::new(None),
         })
+    }
+
+    /// The colour behind the control `id`.
+    fn behind(&self, id: u16) -> COLORREF {
+        let Some(&(x, y)) = self.places.borrow().get(&id) else {
+            return self.palette.window;
+        };
+        let inside = self
+            .frames
+            .borrow()
+            .iter()
+            .any(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+        if inside {
+            self.palette.surface
+        } else {
+            self.palette.window
+        }
     }
 
     fn px(&self, logical: i32) -> i32 {
@@ -290,7 +373,7 @@ impl Look {
     fn font(&self, kind: Kind) -> HFONT {
         match kind {
             Kind::Title => self.fonts.title,
-            Kind::Heading => self.fonts.bold,
+            Kind::Heading => self.fonts.heading,
             _ => self.fonts.normal,
         }
     }
@@ -331,12 +414,14 @@ impl Look {
 
 impl Drop for Look {
     fn drop(&mut self) {
-        let objects: [HGDIOBJ; 6] = [
+        let objects: [HGDIOBJ; 8] = [
             self.window_brush.into(),
             self.surface_brush.into(),
+            self.control_brush.into(),
             self.fonts.normal.into(),
             self.fonts.bold.into(),
             self.fonts.small.into(),
+            self.fonts.heading.into(),
             self.fonts.title.into(),
         ];
         for object in objects {
@@ -344,6 +429,22 @@ impl Drop for Look {
             let _ = unsafe { DeleteObject(object) };
         }
     }
+}
+
+/// Whether Windows really gave `font` the face asked for.
+fn has_face(font: HFONT, face: &str) -> bool {
+    let mut name = [0u16; 32];
+    // SAFETY: the screen DC is released below; the slice carries its length.
+    let len = unsafe {
+        let dc = GetDC(None);
+        let old = SelectObject(dc, font.into());
+        let len = GetTextFaceW(dc, Some(&mut name));
+        SelectObject(dc, old);
+        ReleaseDC(None, dc);
+        len
+    };
+    let name = &name[..(len.max(1) as usize - 1).min(32)];
+    String::from_utf16_lossy(name).eq_ignore_ascii_case(face)
 }
 
 /// A file picker process is running, and what it answered.
@@ -354,6 +455,9 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static LOOK: RefCell<Option<Rc<Look>>> = const { RefCell::new(None) };
     static WINDOW: Cell<isize> = const { Cell::new(0) };
+    static TOOLTIP: Cell<isize> = const { Cell::new(0) };
+    /// The mouse is over the closed language list.
+    static HOVER: Cell<bool> = const { Cell::new(false) };
 }
 
 fn look() -> Option<Rc<Look>> {
@@ -521,6 +625,7 @@ pub fn open(host: Host) -> Result<(), String> {
         autostart: autostart::run_enabled(),
         admin: app::mode().elevated() || autostart::elevated_enabled(),
         waiting: false,
+        links_open: false,
     };
     if let Some(control) = &state.host.control {
         control.publish(true);
@@ -589,7 +694,7 @@ fn restyle(window: HWND, setting: &str) {
     let palette = theme::palette(setting);
     // SAFETY: our own window.
     let dpi = unsafe { GetDpiForWindow(window) }.max(96);
-    theme::title_bar(window, palette.dark);
+    theme::title_bar(window, &palette);
     let fresh = Look::new(palette, dpi);
     // The old fonts stay alive until the controls using them are gone.
     let old = LOOK.with(|l| l.borrow_mut().replace(fresh));
@@ -636,6 +741,7 @@ impl Builder<'_> {
         self.look.kinds.borrow_mut().insert(id, kind);
         let text = wide(text);
         let px = |v| self.look.px(v);
+        self.look.places.borrow_mut().insert(id, (px(x), px(y)));
         // SAFETY: a system class, a NUL-terminated text and our own parent.
         let control = unsafe {
             CreateWindowExW(
@@ -664,7 +770,9 @@ impl Builder<'_> {
         // SS_NOPREFIX; SS_PATHELLIPSIS for single dim lines holding paths.
         let path = kind == Kind::Dim && text.contains('\\');
         // SS_EDITCONTROL: a long path wraps inside the word.
-        let style = 0x80 | if path { 0x8000 } else { 0x2000 };
+        // SS_CENTER for captions.
+        let align = u32::from(kind == Kind::Caption);
+        let style = 0x80 | align | if path { 0x8000 } else { 0x2000 };
         self.control(w!("STATIC"), text, style, self.labels, kind, place);
     }
 
@@ -680,19 +788,28 @@ impl Builder<'_> {
 
     /// Width of a button holding `text`.
     fn button_width(&self, text: &str) -> i32 {
-        (self.width(text) + 28).max(80)
+        (self.width(text) + 32).max(88)
     }
 
     fn button(&self, text: &str, id: u16, kind: Kind, x: i32, y: i32, w: i32) -> HWND {
         let style = BS_PUSHBUTTON as u32 | WS_TABSTOP.0;
-        self.control(w!("BUTTON"), text, style, id, kind, (x, y, w, 30))
+        self.control(w!("BUTTON"), text, style, id, kind, (x, y, w, BUTTON))
     }
 
-    /// Returns the width used.
+    /// A square button showing `icon`; `name` is its tooltip and what screen
+    /// readers say.
+    fn icon_button(&self, name: &str, id: u16, icon: Icon, x: i32, y: i32) {
+        let style = BS_PUSHBUTTON as u32 | WS_TABSTOP.0 | WS_GROUP.0;
+        let place = (x, y, SQUARE, SQUARE);
+        let button = self.control(w!("BUTTON"), name, style, id, Kind::Icon(icon), place);
+        tooltip(self.look, self.window, button, name);
+    }
+
+    /// A switch with its label. Returns the width used.
     fn check(&self, text: &str, id: u16, on: bool, x: i32, y: i32) -> i32 {
-        let w = self.width(text) + 30;
+        let w = self.width(text) + 48;
         let style = BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0;
-        let control = self.control(w!("BUTTON"), text, style, id, Kind::Check, (x, y, w, 22));
+        let control = self.control(w!("BUTTON"), text, style, id, Kind::Check, (x, y, w, 24));
         send(control, BM_SETCHECK, usize::from(on), 0);
         w
     }
@@ -704,49 +821,101 @@ impl Builder<'_> {
         send(control, BM_SETCHECK, usize::from(on), 0);
     }
 
-    /// Equal radio segments side by side; returns the x after the last one.
-    fn segments(&self, entries: &[(u16, &str)], active: usize, x: i32, y: i32) -> i32 {
-        let w = entries.iter().map(|e| self.width(e.1)).max().unwrap_or(0) + 28;
+    /// Equal radio segments side by side.
+    fn segments(&self, entries: &[(u16, &str)], active: usize, x: i32, y: i32) {
+        let bold = self.look.fonts.bold;
+        let longest = entries
+            .iter()
+            .map(|e| self.look.measure(self.window, e.1, bold))
+            .max();
+        let w = longest.unwrap_or(0) + 36;
         for (n, &(id, text)) in entries.iter().enumerate() {
             let group = if n == 0 { WS_GROUP.0 | WS_TABSTOP.0 } else { 0 };
-            let place = (x + n as i32 * (w - 1), y, w, 30);
+            let place = (x + n as i32 * w, y, w, SQUARE);
             let style = BS_AUTORADIOBUTTON as u32 | group;
-            self.toggle(text, id, Kind::Toggle, style, n == active, place);
+            let kind = Kind::Segment {
+                first: n == 0,
+                last: n + 1 == entries.len(),
+            };
+            self.toggle(text, id, kind, style, n == active, place);
         }
-        x + entries.len() as i32 * (w - 1)
     }
 
-    /// An owner-drawn list inside a painted frame.
+    /// An owner-drawn list; the box behind it is painted by the caller.
     fn list(&self, id: u16, rows: Vec<Row>, row: i32, extra: u32, place: Place) -> HWND {
-        let (x, y, w, h) = place;
-        self.frame(place);
         let style = (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT)
             as u32
             | WS_VSCROLL.0
             | WS_GROUP.0
             | extra;
-        let list = self.control(
-            w!("LISTBOX"),
-            "",
-            style,
-            id,
-            Kind::Text,
-            (x + 1, y + 1, w - 2, h - 2),
-        );
+        let list = self.control(w!("LISTBOX"), "", style, id, Kind::Text, place);
         send(list, LB_SETITEMHEIGHT, 0, self.look.px(row) as isize);
         fill_list(self.look, list, id, rows);
         list
     }
 
-    fn frame(&self, (x, y, w, h): Place) {
+    fn frame(&self, (x, y, w, h): Place, tone: Tone) {
         let px = |v| self.look.px(v);
-        self.look.frames.borrow_mut().push(RECT {
+        let rect = RECT {
             left: px(x),
             top: px(y),
             right: px(x + w),
             bottom: px(y + h),
-        });
+        };
+        self.look.frames.borrow_mut().push((rect, tone));
     }
+}
+
+/// A tooltip for `control`, in the colours of the window.
+fn tooltip(look: &Look, window: HWND, control: HWND, text: &str) {
+    let mut tip = HWND(TOOLTIP.with(Cell::get) as *mut _);
+    if tip.0.is_null() {
+        // SAFETY: a system class; owned (and destroyed) with our window.
+        tip = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST,
+                TOOLTIPS_CLASSW,
+                None,
+                WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
+                0,
+                0,
+                0,
+                0,
+                Some(window),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap_or_default();
+        TOOLTIP.with(|t| t.set(tip.0 as isize));
+        let c = &look.palette;
+        // The classic look takes colours; empty names are the documented way.
+        // SAFETY: our own tooltip and NUL-terminated strings.
+        let _ = unsafe { SetWindowTheme(tip, w!(""), w!("")) };
+        send(tip, TTM_SETTIPBKCOLOR, c.surface.0 as usize, 0);
+        send(tip, TTM_SETTIPTEXTCOLOR, c.text.0 as usize, 0);
+        send(tip, TTM_SETMAXTIPWIDTH, 0, look.px(320) as isize);
+        let margin = RECT {
+            left: look.px(6),
+            top: look.px(3),
+            right: look.px(6),
+            bottom: look.px(3),
+        };
+        send(tip, TTM_SETMARGIN, 0, &raw const margin as isize);
+        send(tip, WM_SETFONT, look.fonts.normal.0 as usize, 0);
+    }
+    let mut text = wide(text);
+    let info = TTTOOLINFOW {
+        cbSize: size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+        hwnd: window,
+        uId: control.0 as usize,
+        lpszText: PWSTR(text.as_mut_ptr()),
+        ..Default::default()
+    };
+    // The control copies the text.
+    send(tip, TTM_ADDTOOLW, 0, &raw const info as isize);
 }
 
 fn fill_list(look: &Look, list: HWND, id: u16, rows: Vec<Row>) {
@@ -785,7 +954,7 @@ fn render(s: &mut State) {
                 .map(|g| g.cores.len() as i32)
                 .max()
                 .unwrap_or(0);
-            (RIGHT_X + MARGIN + cores * CORE_STEP).clamp(WIDTH, room_w.max(WIDTH))
+            (RIGHT_X + MARGIN + 2 * PAD + cores * CORE_STEP).clamp(WIDTH, room_w.max(WIDTH))
         }
         Page::Picker | Page::About => WIDTH,
     };
@@ -847,6 +1016,13 @@ fn render(s: &mut State) {
 }
 
 fn clear(look: &Look) {
+    let tip = TOOLTIP.with(|t| t.replace(0));
+    if tip != 0 {
+        // SAFETY: our own tooltip window.
+        let _ = unsafe { DestroyWindow(HWND(tip as *mut _)) };
+    }
+    look.places.borrow_mut().clear();
+    look.logo.set(None);
     look.kinds.borrow_mut().clear();
     look.marks.borrow_mut().clear();
     look.lists.borrow_mut().clear();
@@ -949,21 +1125,32 @@ fn rule_row(s: &State, item: &Item) -> Row {
 fn rules_page(s: &State, p: &mut Builder) -> i32 {
     let t = |key| s.i18n.t(key);
     let x = RIGHT_X;
-    let mut y = MARGIN;
+    let mut y = 20;
+    let elevated = app::mode().elevated();
+    // Room taken in the top right corner by the links.
+    let corner = if s.links_open {
+        4 * (SQUARE + 8)
+    } else {
+        SQUARE + 8
+    };
 
     // Right column first: it decides the height.
     if let Some(item) = s.selected.and_then(|n| s.items.get(n)) {
-        p.label(&item.rule.exe, Kind::Title, (x, y - 4, p.right, 28));
-        y += 26;
+        p.label(
+            &item.rule.exe,
+            Kind::Title,
+            (x, y, p.right - corner - 8, 32),
+        );
+        y += 36;
         let path = item.path.as_deref().unwrap_or(t("ui.any_path"));
-        p.label(path, Kind::Dim, (x, y, p.right, 18));
-        y += 26;
+        p.label(path, Kind::Dim, (x, y, p.right, 20));
+        y += 32;
         let used = p.check(t("ui.enabled"), ID_ENABLED, item.rule.enabled, x, y);
         if item.path.is_some() {
             let bound = item.rule.path.is_some();
-            p.check(t("ui.bind_path"), ID_BIND_PATH, bound, x + used + 20, y);
+            p.check(t("ui.bind_path"), ID_BIND_PATH, bound, x + used + 24, y);
         }
-        y += 34;
+        y += if p.compact { 30 } else { 40 };
 
         p.label(t("ui.mode"), Kind::Heading, (x, y, p.right, 18));
         y += 22;
@@ -973,42 +1160,52 @@ fn rules_page(s: &State, p: &mut Builder) -> i32 {
         ];
         let active = usize::from(item.rule.mode == Mode::Affinity);
         p.segments(&modes, active, x, y);
-        y += 36;
+        y += SQUARE + 6;
         let hint = match item.rule.mode {
             Mode::CpuSets => "ui.hint_cpu_sets",
             Mode::Affinity => "ui.hint_affinity",
         };
         if p.compact {
-            y -= 2;
+            y += 2;
         } else {
-            p.label(t(hint), Kind::Dim, (x, y, p.right, 18));
-            y += 28;
+            p.label(t(hint), Kind::Dim, (x, y, p.right, 20));
+            y += 34;
         }
 
         p.label(t("ui.processors"), Kind::Heading, (x, y, p.right, 18));
-        y += 22;
+        y += 24;
         if s.topology.multi_group() {
             p.label(
                 t("topology.multi_group"),
                 Kind::Warning,
-                (x, y, p.right, 34),
+                (x, y, p.right, 40),
             );
-            y += 40;
+            y += 48;
         } else {
-            y = presets(s, p, x, y);
-            y = cpu_grid(s, p, item, x, y);
+            // The card is as tall as what ends up in it.
+            let top = y;
+            let inner = p.right - 2 * PAD;
+            y += if p.compact { 10 } else { PAD };
+            y = presets(s, p, x + PAD, inner, y);
+            y = cpu_grid(s, p, item, x + PAD, inner, y);
+            y += if p.compact { 8 } else { 10 };
+            p.frame((x, top, p.right, y - top), Tone::Card);
+            y += if p.compact { 10 } else { 18 };
         }
 
         p.label(t("ui.instances"), Kind::Heading, (x, y, p.right, 18));
-        y += 22;
+        y += 24;
         let rows = s.statuses.iter().map(|l| Row::line(l)).collect();
-        let h = if p.compact { 24 } else { 62 };
-        let place = (x, y, p.right, h);
-        p.list(ID_STATUS, rows, 20, LBS_NOSEL as u32, place);
-        y += h + 8;
+        let h = if p.compact { 24 } else { 56 };
+        let margin = if p.compact { 4 } else { 8 };
+        p.frame((x, y, p.right, h + 2 * margin), Tone::Card);
+        let place = (x + 6, y + margin, p.right - 12, h);
+        p.list(ID_STATUS, rows, 22, LBS_NOSEL as u32, place);
+        y += h + 2 * margin + 10;
     } else {
-        p.label(t("ui.no_rules"), Kind::Dim, (x, y + 22, p.right, 40));
-        y += 70;
+        p.label(t("app.name"), Kind::Title, (x, y, p.right - corner - 8, 32));
+        p.label(t("ui.no_rules"), Kind::Dim, (x, y + 56, p.right, 44));
+        y += 112;
     }
     match &s.message {
         Some((text, error)) => {
@@ -1017,64 +1214,62 @@ fn rules_page(s: &State, p: &mut Builder) -> i32 {
             p.label(text, kind, (x, y, p.right, h));
             y += h;
         }
-        None => y += 20,
+        None => y += 12,
     }
-    let height = (y + BAR + 8).max(MIN_HEIGHT);
+    let height = (y + BAR).max(MIN_HEIGHT);
 
-    // Left column.
-    p.label(t("ui.rules"), Kind::Heading, (MARGIN, MARGIN, LEFT, 18));
+    // Sidebar.
+    p.frame((0, 0, SIDEBAR, height), Tone::Sidebar);
+    p.label(t("ui.rules"), Kind::Heading, (PAD + 4, 24, LEFT - 4, 18));
+    // From the bottom up: theme and language, autostart, buttons.
+    let footer = height - PAD - SQUARE;
     // The administrator copy has no "Start with Windows" of its own.
-    let elevated = app::mode().elevated();
     let checks = if elevated { 1 } else { 2 };
-    let autostarts = height - BAR - checks * 26 - 6;
-    let buttons = autostarts - 3 * 36 - 4;
+    let autostarts = footer - checks * 32 - 8;
+    let buttons = autostarts - 2 * (BUTTON + 8) - 12;
     let rows = s.items.iter().map(|i| rule_row(s, i)).collect();
-    let place = (MARGIN, MARGIN + 22, LEFT, buttons - MARGIN - 32);
-    let list = p.list(ID_RULES, rows, 42, WS_TABSTOP.0, place);
+    let place = (PAD - 6, 50, LEFT + 12, buttons - 50 - 8);
+    let list = p.list(ID_RULES, rows, 52, WS_TABSTOP.0, place);
     if let Some(n) = s.selected {
         send(list, LB_SETCURSEL, n, 0);
     }
-    let left = [
-        ("ui.add_running", ID_ADD_RUNNING),
-        ("ui.browse", ID_BROWSE),
-        ("ui.remove", ID_REMOVE),
-    ];
-    for (n, (key, id)) in left.into_iter().enumerate() {
-        let button = p.button(
-            t(key),
-            id,
-            Kind::Button,
-            MARGIN,
-            buttons + n as i32 * 36,
-            LEFT,
-        );
-        let enabled = match id {
-            ID_REMOVE => s.selected.is_some(),
-            // The file picker would load other programs' extensions.
-            ID_BROWSE => !elevated,
-            _ => true,
-        };
-        // SAFETY: our own control.
-        let _ = unsafe { EnableWindow(button, enabled) };
-    }
-    let mut y = autostarts + 2;
+    let half = (LEFT - 8) / 2;
+    p.button(
+        t("ui.add_running"),
+        ID_ADD_RUNNING,
+        Kind::Button,
+        PAD,
+        buttons,
+        LEFT,
+    );
+    let second = buttons + BUTTON + 8;
+    p.button(t("ui.browse"), ID_BROWSE, Kind::Button, PAD, second, half);
+    // The file picker would load other programs' extensions.
+    enable(p.window, ID_BROWSE, !elevated);
+    let at = PAD + half + 8;
+    p.button(t("ui.remove"), ID_REMOVE, Kind::Ghost, at, second, half);
+    enable(p.window, ID_REMOVE, s.selected.is_some());
+
+    let mut y = autostarts;
     if !elevated {
         let on = s.autostart && !s.admin;
-        p.check(t("ui.autostart"), ID_AUTOSTART, on, MARGIN, y);
+        p.check(t("ui.autostart"), ID_AUTOSTART, on, PAD + 2, y);
         // Two starts at sign-in would race.
         enable(p.window, ID_AUTOSTART, !s.admin && !s.waiting);
-        y += 26;
+        y += 32;
     }
     p.check(
         t("ui.autostart_admin"),
         ID_AUTOSTART_ADMIN,
         s.admin,
-        MARGIN,
+        PAD + 2,
         y,
     );
     enable(p.window, ID_AUTOSTART_ADMIN, !s.waiting);
 
+    theme_and_language(s, p, footer);
     bottom_bar(s, p, height);
+    links_corner(s, p);
     height
 }
 
@@ -1085,32 +1280,32 @@ fn enable(window: HWND, id: u16, on: bool) {
     }
 }
 
-fn presets(s: &State, p: &Builder, x: i32, mut y: i32) -> i32 {
+fn presets(s: &State, p: &Builder, x: i32, width: i32, mut y: i32) -> i32 {
     let mut at = x;
     for (n, preset) in s.topology.presets().iter().enumerate() {
         let text = preset.id.label(&s.i18n);
-        let w = p.width(&text) + 22;
-        if at > x && at + w > x + p.right {
+        let w = p.width(&text) + 28;
+        if at > x && at + w > x + width {
             at = x;
-            y += 34;
+            y += BUTTON + 6;
         }
         p.button(&text, ID_PRESET + n as u16, Kind::Button, at, y, w);
-        at += w + 6;
+        at += w + 8;
     }
-    y + 40
+    y + BUTTON + if p.compact { 8 } else { 14 }
 }
 
 /// Processor buttons, one column per core, grouped by L3; groups sit side by
 /// side while they fit.
-fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, top: i32) -> i32 {
-    const CELL: i32 = 38;
-    const ROW: i32 = 40;
+fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, width: i32, top: i32) -> i32 {
+    const CELL: i32 = 40;
+    const ROW: i32 = 44;
     let groups = editor::grid(&s.topology);
     let hybrid = groups
         .iter()
         .flat_map(|g| &g.cores)
         .any(|c| c.kind.is_some());
-    let per_line = (p.right + CORE_STEP - CELL) / CORE_STEP;
+    let per_line = ((width + CORE_STEP - CELL) / CORE_STEP).max(1);
     let (mut left, mut y, mut line_height) = (x, top, 0);
     for group in &groups {
         let heading = match group.l3 {
@@ -1124,14 +1319,14 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, top: i32) -> i32 {
             None => s.i18n.t("ui.l3_unknown").to_owned(),
         };
         let columns = (group.cores.len() as i32).min(per_line).max(1);
-        let width = (columns * CORE_STEP - (CORE_STEP - CELL)).max(p.width(&heading) + 4);
-        if left > x && left + width > x + p.right {
+        let wide = (columns * CORE_STEP - (CORE_STEP - CELL)).max(p.width(&heading) + 4);
+        if left > x && left + wide > x + width {
             left = x;
-            y += line_height + 4;
+            y += line_height + 6;
             line_height = 0;
         }
-        p.label(&heading, Kind::Text, (left, y, width, 18));
-        let mut core_top = y + 20;
+        p.label(&heading, Kind::Text, (left, y, wide, 20));
+        let mut core_top = y + 24;
         for line in group.cores.chunks(per_line as usize) {
             let threads = line.iter().map(|c| c.lps.len()).max().unwrap_or(1) as i32;
             for (n, core) in line.iter().enumerate() {
@@ -1146,7 +1341,7 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, top: i32) -> i32 {
                         None => "",
                     });
                 }
-                p.label(&name, Kind::Dim, (cx, core_top, CORE_STEP, 16));
+                p.label(&name, Kind::Caption, (cx, core_top, CELL, 18));
                 for (thread, &lp) in core.lps.iter().enumerate() {
                     let id = ID_LP + lp as u16;
                     if thread > 0 {
@@ -1154,16 +1349,16 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, top: i32) -> i32 {
                         p.look.marks.borrow_mut().insert(id, mark);
                     }
                     let on = item.rule.cpus.contains(&lp);
-                    let place = (cx, core_top + 17 + thread as i32 * ROW, CELL, ROW - 3);
+                    let place = (cx, core_top + 20 + thread as i32 * ROW, CELL, CELL);
                     let group = if thread == 0 { WS_GROUP.0 } else { 0 };
                     let style = BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0 | group;
                     p.toggle(&lp.to_string(), id, Kind::Cpu, style, on, place);
                 }
             }
-            core_top += 17 + threads * ROW + 2;
+            core_top += 20 + threads * ROW + 2;
         }
         line_height = line_height.max(core_top - y);
-        left += width + 22;
+        left += wide + 28;
     }
     y += line_height + 4;
 
@@ -1173,8 +1368,8 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, top: i32) -> i32 {
         "ui.legend"
     };
     if !p.compact {
-        p.label(s.i18n.t(legend), Kind::Dim, (x, y, p.right, 18));
-        y += 22;
+        p.label(s.i18n.t(legend), Kind::Dim, (x, y, width, 20));
+        y += 24;
     }
     let cores = editor::physical_cores(&s.topology, &item.rule.cpus);
     let selected = if item.rule.cpus.is_empty() {
@@ -1188,31 +1383,32 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, top: i32) -> i32 {
             ],
         )
     };
-    p.label(&selected, Kind::Text, (x, y, p.right, 18));
+    p.label(&selected, Kind::Text, (x, y, width, 20));
     y += 20;
     // SECURITY.md 4.
     if cores < 2 && !item.rule.cpus.is_empty() {
-        p.label(s.i18n.t("ui.few_cores"), Kind::Warning, (x, y, p.right, 18));
-        y += 20;
+        let text = s.i18n.t("ui.few_cores");
+        let h = p.wrapped_height(text, width).clamp(20, 44);
+        p.label(text, Kind::Warning, (x, y + 2, width, h));
+        y += h + 2;
     }
-    y + 10
+    y
 }
 
-fn bottom_bar(s: &State, p: &mut Builder, height: i32) {
+/// The theme button and the language list at the foot of the sidebar.
+fn theme_and_language(s: &State, p: &mut Builder, y: i32) {
     let t = |key| s.i18n.t(key);
-    let y = height - BAR + 17;
-    p.frame((0, height - BAR, p.total, 1));
-    let mut x = MARGIN;
+    let (_, key, icon) = THEMES[theme_index(&s.saved.settings.theme)];
+    p.icon_button(t(key), ID_THEME, icon, PAD, y);
 
-    let language = t("ui.language");
-    let w = p.width(language) + 4;
-    p.label(language, Kind::Text, (x, y + 6, w, 18));
-    x += w + 6;
+    // Takes no room; it names the list for screen readers.
+    p.label(t("ui.language"), Kind::Text, (0, 0, 0, 0));
     let style = (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32
         | WS_VSCROLL.0
         | WS_TABSTOP.0
         | WS_GROUP.0;
-    let place = (x, y + 1, 140, 300);
+    let x = PAD + SQUARE + 8;
+    let place = (x, y, LEFT - SQUARE - 8, 300);
     let combo = p.control(w!("COMBOBOX"), "", style, ID_LANGUAGE, Kind::Text, place);
     let mut languages = vec![("auto", t("ui.language_auto"))];
     languages.extend(s.i18n.languages());
@@ -1229,34 +1425,51 @@ fn bottom_bar(s: &State, p: &mut Builder, height: i32) {
         .unwrap_or(0);
     send(combo, CB_SETCURSEL, chosen, 0);
     // The closed box (-1) and the rows of the list.
-    send(combo, CB_SETITEMHEIGHT, usize::MAX, p.look.px(22) as isize);
-    send(combo, CB_SETITEMHEIGHT, 0, p.look.px(22) as isize);
+    send(
+        combo,
+        CB_SETITEMHEIGHT,
+        usize::MAX,
+        p.look.px(SQUARE - 6) as isize,
+    );
+    send(combo, CB_SETITEMHEIGHT, 0, p.look.px(28) as isize);
     // SAFETY: our control; the callback is a plain function.
     let _ = unsafe { SetWindowSubclass(combo, Some(combo_proc), 1, 0) };
-    x += 140 + 22;
+}
 
-    let theme = t("ui.theme");
-    let w = p.width(theme) + 4;
-    p.label(theme, Kind::Text, (x, y + 6, w, 18));
-    x += w + 6;
-    let active = THEMES
-        .iter()
-        .position(|(v, _)| *v == s.saved.settings.theme)
-        .unwrap_or(0);
-    let entries: Vec<(u16, &str)> = THEMES
-        .iter()
-        .enumerate()
-        .map(|(n, (_, key))| (ID_THEME + n as u16, t(key)))
-        .collect();
-    p.segments(&entries, active, x, y);
+/// Unknown values mean "follow Windows".
+fn theme_index(setting: &str) -> usize {
+    THEMES.iter().position(|t| t.0 == setting).unwrap_or(0)
+}
 
+/// The corner button and, when open, the links next to it.
+fn links_corner(s: &State, p: &Builder) {
+    // A browser must not be started with administrator rights.
+    let allowed = !app::mode().elevated();
+    let y = 18;
+    let mut x = p.total - MARGIN - SQUARE;
+    if s.links_open && allowed {
+        x -= 3 * (SQUARE + 8);
+    }
+    p.icon_button(s.i18n.t("ui.links"), ID_LINKS, Icon::Link, x, y);
+    enable(p.window, ID_LINKS, allowed);
+    if s.links_open && allowed {
+        for (n, key, icon) in CORNER {
+            x += SQUARE + 8;
+            p.icon_button(s.i18n.t(key), ID_LINK + n, icon, x, y);
+        }
+    }
+}
+
+fn bottom_bar(s: &State, p: &mut Builder, height: i32) {
+    let t = |key| s.i18n.t(key);
+    let y = height - PAD - BUTTON - 1;
     // Placed from the right edge, created left to right (the Tab order).
     let mut right = p.total - MARGIN;
     let mut places = Vec::new();
     for (key, id, kind) in [
         ("ui.save", ID_SAVE, Kind::Primary),
         ("ui.close", ID_CANCEL, Kind::Button),
-        ("ui.about", ID_ABOUT, Kind::Button),
+        ("ui.about", ID_ABOUT, Kind::Ghost),
     ] {
         let w = p.button_width(t(key));
         right -= w;
@@ -1307,25 +1520,26 @@ fn picker_page(s: &mut State, p: &mut Builder) -> i32 {
     let t = |key| s.i18n.t(key);
     let height = MIN_HEIGHT;
     let w = WIDTH - 2 * MARGIN;
-    p.label(t("ui.pick_title"), Kind::Title, (MARGIN, MARGIN - 4, w, 28));
-    p.label(t("ui.pick_hint"), Kind::Dim, (MARGIN, MARGIN + 28, w, 18));
-    p.frame((MARGIN, MARGIN + 54, w, 30));
+    p.label(t("ui.pick_title"), Kind::Title, (MARGIN, 20, w, 32));
+    p.label(t("ui.pick_hint"), Kind::Dim, (MARGIN, 56, w, 20));
+    p.frame((MARGIN, 88, w, 40), Tone::Field);
     let filter = p.control(
         w!("EDIT"),
         &s.filter,
         ES_AUTOHSCROLL as u32 | WS_TABSTOP.0,
         ID_FILTER,
         Kind::Text,
-        (MARGIN + 8, MARGIN + 61, w - 16, 18),
+        (MARGIN + 14, 98, w - 28, 20),
     );
     let end = s.filter.encode_utf16().count();
     send(filter, EM_SETSEL, end, end as isize);
-    let top = MARGIN + 92;
-    let place = (MARGIN, top, w, height - BAR - top - 12);
-    let list = p.list(ID_PROGRAMS, program_rows(s), 42, WS_TABSTOP.0, place);
+    let top = 140;
+    let bottom = height - BAR;
+    p.frame((MARGIN, top, w, bottom - top), Tone::Card);
+    let place = (MARGIN + 4, top + 8, w - 8, bottom - top - 16);
+    let list = p.list(ID_PROGRAMS, program_rows(s), 52, WS_TABSTOP.0, place);
     send(list, LB_SETCURSEL, 0, 0);
-    p.frame((0, height - BAR, WIDTH, 1));
-    let y = height - BAR + 17;
+    let y = height - PAD - BUTTON - 1;
     let back = p.button_width(t("ui.back"));
     let add = p.button_width(t("ui.pick_add"));
     let x = WIDTH - MARGIN - back - 8 - add;
@@ -1337,23 +1551,30 @@ fn picker_page(s: &mut State, p: &mut Builder) -> i32 {
 fn about_page(s: &State, p: &mut Builder) -> i32 {
     let t = |key| s.i18n.t(key);
     let height = MIN_HEIGHT;
-    let (x, w) = (MARGIN + 40, WIDTH - 2 * (MARGIN + 40));
-    p.label(t("app.name"), Kind::Title, (x, 48, w, 28));
-    p.label(t("app.tagline"), Kind::Text, (x, 80, w, 20));
+    let (x, w) = (140, WIDTH - 280);
+    p.look
+        .logo
+        .set(Some((p.look.px(x), p.look.px(64), p.look.px(80))));
+    p.label(t("app.name"), Kind::Title, (x, 164, w, 32));
+    p.label(t("app.tagline"), Kind::Text, (x, 200, w, 20));
     let version = s.i18n.t_args("ui.version", &[("version", VERSION)]);
-    p.label(&version, Kind::Dim, (x, 104, w, 20));
-    p.label(t("about.attribution"), Kind::Text, (x, 148, w, 38));
-    p.label(t("about.license"), Kind::Text, (x, 196, w, 38));
+    p.label(&version, Kind::Dim, (x, 224, w, 20));
+    p.frame((x, 268, w, 108), Tone::Card);
+    p.label(
+        t("about.attribution"),
+        Kind::Text,
+        (x + 20, 286, w - 40, 22),
+    );
+    p.label(t("about.license"), Kind::Dim, (x + 20, 320, w - 40, 44));
     let mut at = x;
     for (n, (key, _)) in LINKS.iter().enumerate() {
         let width = p.button_width(t(key));
         let id = ID_LINK + n as u16;
-        p.button(t(key), id, Kind::Link, at, 252, width);
+        p.button(t(key), id, Kind::Link, at, 400, width);
         // A browser must not be started with administrator rights.
         enable(p.window, id, !app::mode().elevated());
         at += width + 8;
     }
-    p.frame((0, height - BAR, WIDTH, 1));
     let back = p.button_width(t("ui.back"));
     let x = WIDTH - MARGIN - back;
     p.button(
@@ -1361,7 +1582,7 @@ fn about_page(s: &State, p: &mut Builder) -> i32 {
         ID_CANCEL,
         Kind::Button,
         x,
-        height - BAR + 17,
+        height - PAD - BUTTON - 1,
         back,
     );
     height
@@ -1703,6 +1924,10 @@ fn command(window: HWND, id: u16, code: u32) {
                 }
                 false
             }
+            (ID_FILTER, EN_SETFOCUS | EN_KILLFOCUS) => {
+                invalidate(window);
+                false
+            }
             (ID_PROGRAMS, LBN_DBLCLK) | (ID_PICK, BN_CLICKED) => pick(s),
             // Enter on the picker.
             (ID_SAVE, BN_CLICKED) if s.page == Page::Picker => pick(s),
@@ -1779,15 +2004,16 @@ fn command(window: HWND, id: u16, code: u32) {
                 save_settings(s);
                 true
             }
-            (id, BN_CLICKED) if (ID_THEME..ID_THEME + 3).contains(&id) => {
-                let value = THEMES[usize::from(id - ID_THEME)].0;
-                if s.saved.settings.theme == value {
-                    return false;
-                }
-                s.saved.settings.theme = value.into();
+            (ID_THEME, BN_CLICKED) => {
+                let next = (theme_index(&s.saved.settings.theme) + 1) % THEMES.len();
+                s.saved.settings.theme = THEMES[next].0.into();
                 save_settings(s);
                 post(window, WM_RETHEME);
                 false
+            }
+            (ID_LINKS, BN_CLICKED) => {
+                s.links_open = !s.links_open;
+                true
             }
             (id, BN_CLICKED) if (ID_LINK..ID_LINK + 4).contains(&id) => {
                 open_link(window, LINKS[usize::from(id - ID_LINK)].1);
@@ -1846,22 +2072,79 @@ fn edit(s: &mut State, window: HWND, id: u16) -> bool {
 
 // ---------------------------------------------------------------- drawing
 
-fn fill(dc: HDC, rect: &RECT, color: COLORREF) {
-    // SAFETY: a brush created, used and deleted here.
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        FillRect(dc, rect, brush);
-        let _ = DeleteObject(brush.into());
-    }
+/// `0x00RRGGBB`, as the pixel buffer wants it.
+fn pixel(color: COLORREF) -> u32 {
+    let v = color.0;
+    ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF)
 }
 
-fn border(dc: HDC, rect: &RECT, color: COLORREF) {
-    // SAFETY: as above.
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        FrameRect(dc, rect, brush);
-        let _ = DeleteObject(brush.into());
+fn area(rect: &RECT) -> Area {
+    Area::new(
+        rect.left as f32,
+        rect.top as f32,
+        rect.right as f32,
+        rect.bottom as f32,
+    )
+}
+
+/// Draws `rect` off screen and copies it to `dc` in one step: `shapes` fills
+/// the pixels, then `words` writes on them. Both work from (0, 0).
+fn buffered(
+    dc: HDC,
+    rect: &RECT,
+    shapes: impl FnOnce(&mut Canvas, Area),
+    words: impl FnOnce(HDC, RECT),
+) {
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    if w <= 0 || h <= 0 {
+        return;
     }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            // Negative: the first row is the top one.
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits = std::ptr::null_mut();
+    // SAFETY: a complete header; `bits` is writable.
+    let Ok(bitmap) =
+        (unsafe { CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) })
+    else {
+        return;
+    };
+    let len = w as usize * h as usize;
+    if !bits.is_null() {
+        // SAFETY: a new 32-bit section holds exactly w × h pixels and lives
+        // until `bitmap` is deleted below; GDI has not drawn on it yet.
+        let pixels = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u32>(), len) };
+        let local = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        if let Some(mut canvas) = Canvas::new(pixels, w as usize, h as usize) {
+            shapes(&mut canvas, area(&local));
+        }
+        // SAFETY: a memory DC created, used and deleted here.
+        unsafe {
+            let memory = CreateCompatibleDC(Some(dc));
+            let old = SelectObject(memory, bitmap.into());
+            words(memory, local);
+            let _ = BitBlt(dc, rect.left, rect.top, w, h, Some(memory), 0, 0, SRCCOPY);
+            SelectObject(memory, old);
+            let _ = DeleteDC(memory);
+        }
+    }
+    // SAFETY: no longer selected anywhere.
+    let _ = unsafe { DeleteObject(bitmap.into()) };
 }
 
 fn text(
@@ -1883,23 +2166,6 @@ fn text(
     }
 }
 
-/// Lines through `points` with a pen `width` wide.
-fn stroke(dc: HDC, points: &[(i32, i32)], width: i32, color: COLORREF) {
-    // SAFETY: a pen created, selected out and deleted here.
-    unsafe {
-        let pen = CreatePen(PS_SOLID, width, color);
-        let old = SelectObject(dc, pen.into());
-        if let Some(&(x, y)) = points.first() {
-            let _ = MoveToEx(dc, x, y, None);
-        }
-        for &(x, y) in points.iter().skip(1) {
-            let _ = LineTo(dc, x, y);
-        }
-        SelectObject(dc, old);
-        let _ = DeleteObject(pen.into());
-    }
-}
-
 fn draw_button(look: &Look, draw: &NMCUSTOMDRAW) {
     let c = &look.palette;
     let control = draw.hdr.hwndFrom;
@@ -1910,108 +2176,176 @@ fn draw_button(look: &Look, draw: &NMCUSTOMDRAW) {
         .get(&id)
         .copied()
         .unwrap_or(Kind::Button);
-    let (dc, mut rect) = (draw.hdc, draw.rc);
     let has = |flag: windows::Win32::UI::Controls::NMCUSTOMDRAW_DRAW_STATE_FLAGS| {
         draw.uItemState.0 & flag.0 != 0
     };
     let (hot, down, off) = (has(CDIS_HOT), has(CDIS_SELECTED), has(CDIS_DISABLED));
+    let focus = has(CDIS_FOCUS) && has(CDIS_SHOWKEYBOARDCUES);
     let on = send(control, BM_GETCHECK, 0, 0) == 1;
     let label = window_text(control);
-    let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+    let behind = look.behind(id);
+    let mark = look.marks.borrow().get(&id).cloned().unwrap_or_default();
+    let px = |v: i32| look.px(v) as f32;
+    let line = look.px(1).max(1) as f32;
+    let ring = px(2).max(2.0);
 
-    fill(dc, &rect, c.window);
-    if kind == Kind::Check {
-        let side = look.px(16);
-        let top = rect.top + (rect.bottom - rect.top - side) / 2;
-        let square = RECT {
-            left: rect.left,
-            top,
-            right: rect.left + side,
-            bottom: top + side,
-        };
-        let back = match (on, hot) {
-            (true, _) => c.accent,
-            (false, true) => c.hover,
-            (false, false) => c.surface,
-        };
-        fill(dc, &square, back);
-        border(dc, &square, if on { c.accent } else { c.dim });
-        if on {
-            let p = |x: i32, y: i32| (square.left + side * x / 16, square.top + side * y / 16);
-            stroke(dc, &[p(3, 8), p(6, 11), p(13, 4)], look.px(2), c.on_accent);
-        }
-        let words = RECT {
-            left: square.right + look.px(8),
-            ..rect
-        };
-        let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
-        text(dc, &label, words, look.fonts.normal, c.text, flags);
-    } else {
-        let accent = !off && (kind == Kind::Primary || (on && kind == Kind::Cpu));
-        let (back, fore, line) = if accent {
-            let back = if hot { c.accent_hover } else { c.accent };
-            (back, c.on_accent, back)
-        } else if on && kind == Kind::Toggle {
-            (c.pressed, c.text, c.accent)
+    // The state of a plain, filled button.
+    let rest = |idle: COLORREF| match (off, down, hot) {
+        (true, ..) => idle,
+        (_, true, _) => c.pressed,
+        (_, _, true) => c.hover,
+        _ => idle,
+    };
+    let accent = !off && (kind == Kind::Primary || (on && kind == Kind::Cpu));
+    let (back, fore) = if accent {
+        let back = if hot || down {
+            c.accent_hover
         } else {
-            let back = match (off, down, hot) {
-                (true, ..) => c.window,
-                (_, true, _) => c.pressed,
-                (_, _, true) => c.hover,
-                _ => c.surface,
-            };
-            let fore = match (off, kind) {
-                (true, _) => c.dim,
-                (_, Kind::Link) => c.accent,
-                _ => c.text,
-            };
-            (back, fore, c.border)
+            c.accent
         };
-        fill(dc, &rect, back);
-        border(dc, &rect, line);
-        if on && kind == Kind::Toggle {
-            // The chosen segment is marked by shape too, not only by colour.
-            let mark = RECT {
-                top: rect.bottom - look.px(3),
-                ..rect
-            };
-            fill(dc, &mark, c.accent);
+        (back, c.on_accent)
+    } else {
+        let idle = match kind {
+            Kind::Ghost => behind,
+            Kind::Icon(_) => c.surface,
+            _ => c.control,
+        };
+        let fore = match (off, kind) {
+            (true, _) => c.dim,
+            (_, Kind::Link) => c.accent,
+            _ => c.text,
+        };
+        (rest(idle), fore)
+    };
+
+    let shapes = |canvas: &mut Canvas, all: Area| {
+        canvas.clear(pixel(behind));
+        match kind {
+            Kind::Check => {
+                // A switch: a pill with a knob on the side that says on or off.
+                let (width, height) = (px(36), px(20));
+                let top = ((all.bottom - height) / 2.0).floor();
+                let track = Area::new(0.0, top, width, top + height);
+                let knob = height / 2.0 - px(4);
+                let middle = top + height / 2.0;
+                let radius = height / 2.0;
+                if on {
+                    let fill = match (off, hot) {
+                        (true, _) => c.dim,
+                        (_, true) => c.accent_hover,
+                        _ => c.accent,
+                    };
+                    canvas.fill(track, radius, pixel(fill));
+                    let at = (width - height / 2.0, middle);
+                    canvas.disc(at, knob + px(1), pixel(c.on_accent));
+                } else {
+                    let fill = if hot && !off { c.hover } else { c.control };
+                    canvas.fill(track, radius, pixel(fill));
+                    canvas.outline(track, radius, line, pixel(c.dim));
+                    canvas.disc((height / 2.0, middle), knob, pixel(c.dim));
+                }
+                if focus {
+                    canvas.outline(track, radius, ring, pixel(c.text));
+                }
+                return;
+            }
+            Kind::Segment { first, last } => {
+                // One rounded track across all segments.
+                let radius = px(10);
+                let track = Area::new(
+                    if first { 0.0 } else { -radius },
+                    0.0,
+                    if last { all.right } else { all.right + radius },
+                    all.bottom,
+                );
+                canvas.fill(track, radius, pixel(c.control));
+                if c.contrast {
+                    canvas.outline(track, radius, line, pixel(c.border));
+                }
+                let pill = all.inset(px(3));
+                if on {
+                    let fill = if c.contrast {
+                        c.selected
+                    } else if c.dark {
+                        c.pressed
+                    } else {
+                        c.surface
+                    };
+                    canvas.fill(pill, px(8), pixel(fill));
+                } else if hot || down {
+                    canvas.fill(pill, px(8), pixel(rest(c.control)));
+                }
+            }
+            Kind::Cpu => {
+                canvas.fill(all, px(9), pixel(back));
+                if c.contrast {
+                    canvas.outline(all, px(9), line, pixel(c.border));
+                }
+            }
+            Kind::Icon(icon) => {
+                canvas.fill(all, px(10), pixel(back));
+                canvas.outline(all, px(10), line, pixel(c.border));
+                canvas.icon(icon, all.inset(px(8)), pixel(fore));
+            }
+            _ => {
+                // Disabled: an empty outline, clearly not something to press.
+                let empty = off && kind != Kind::Ghost;
+                canvas.fill(all, px(9), pixel(if empty { behind } else { back }));
+                if c.contrast || empty {
+                    canvas.outline(all, px(9), line, pixel(c.border));
+                }
+            }
         }
-        if kind == Kind::Cpu {
-            let mark = look.marks.borrow().get(&id).cloned().unwrap_or_default();
-            if mark.is_empty() {
-                text(dc, &label, rect, look.fonts.bold, fore, center);
-            } else {
-                let middle = rect.top + (rect.bottom - rect.top) * 3 / 5;
+        if focus {
+            let (target, color) = (all.inset(px(1)), if accent { c.text } else { c.accent });
+            canvas.outline(target, px(8), ring, pixel(color));
+        }
+    };
+
+    let words = |dc: HDC, all: RECT| {
+        let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+        match kind {
+            Kind::Icon(_) => {}
+            Kind::Check => {
+                let rect = RECT {
+                    left: look.px(46),
+                    ..all
+                };
+                let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
+                let color = if off { c.dim } else { c.text };
+                text(dc, &label, rect, look.fonts.normal, color, flags);
+            }
+            Kind::Segment { .. } => {
+                let (font, color) = match (on, c.contrast) {
+                    (true, true) => (look.fonts.bold, c.on_selected),
+                    (true, false) => (look.fonts.bold, c.text),
+                    _ => (look.fonts.normal, c.dim),
+                };
+                text(dc, &label, all, font, color, center);
+            }
+            Kind::Cpu if !mark.is_empty() => {
+                let middle = all.bottom * 3 / 5;
                 let upper = RECT {
+                    top: look.px(2),
                     bottom: middle,
-                    ..rect
+                    ..all
                 };
                 let lower = RECT {
                     top: middle - look.px(2),
-                    ..rect
+                    bottom: all.bottom - look.px(2),
+                    ..all
                 };
                 let small = if on && !off { fore } else { c.dim };
                 text(dc, &label, upper, look.fonts.bold, fore, center);
                 text(dc, &mark, lower, look.fonts.small, small, center);
             }
-        } else {
-            text(dc, &label, rect, look.fonts.normal, fore, center);
+            Kind::Cpu | Kind::Primary => {
+                text(dc, &label, all, look.fonts.bold, fore, center);
+            }
+            _ => text(dc, &label, all, look.fonts.normal, fore, center),
         }
-    }
-    if has(CDIS_FOCUS) && has(CDIS_SHOWKEYBOARDCUES) {
-        let inset = look.px(3);
-        rect.left += inset;
-        rect.top += inset;
-        rect.right -= inset;
-        rect.bottom -= inset;
-        // SAFETY: a valid DC; the colours set what the dotted line XORs.
-        unsafe {
-            SetTextColor(dc, c.text);
-            SetBkColor(dc, c.window);
-            let _ = DrawFocusRect(dc, &rect);
-        }
-    }
+    };
+    buffered(draw.hdc, &draw.rc, shapes, words);
 }
 
 /// A row of a list box or of the language combo box.
@@ -2020,51 +2354,66 @@ fn draw_row(look: &Look, draw: &DRAWITEMSTRUCT) {
     let id = u16::try_from(draw.CtlID).unwrap_or(0);
     let selected = draw.itemState.0 & ODS_SELECTED.0 != 0 && id != ID_STATUS;
     let (dc, rect) = (draw.hDC, draw.rcItem);
-    fill(dc, &rect, if selected { c.pressed } else { c.surface });
-    let lists = look.lists.borrow();
-    let Some(row) = lists
-        .get(&id)
-        .and_then(|rows| rows.get(draw.itemID as usize))
-    else {
-        return;
-    };
-    if selected {
-        let bar = RECT {
-            right: rect.left + look.px(3),
-            ..rect
-        };
-        fill(dc, &bar, c.accent);
-    }
-    let inner = RECT {
-        left: rect.left + look.px(10),
-        right: rect.right - look.px(6),
-        ..rect
-    };
-    let single = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-    let fore = if row.dim { c.dim } else { c.text };
-    if row.detail.is_empty() {
-        text(dc, &row.main, inner, look.fonts.normal, fore, single);
-        return;
-    }
-    let middle = (rect.top + rect.bottom) / 2;
-    let upper = RECT {
-        top: rect.top + look.px(2),
-        bottom: middle + look.px(1),
-        ..inner
-    };
-    let lower = RECT {
-        top: middle,
-        bottom: rect.bottom - look.px(2),
-        ..inner
-    };
-    text(dc, &row.main, upper, look.fonts.bold, fore, single);
-    let trim = if id == ID_PROGRAMS {
-        DT_PATH_ELLIPSIS
+    let behind = if id == ID_LANGUAGE {
+        c.surface
     } else {
-        DT_END_ELLIPSIS
+        look.behind(id)
     };
-    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | trim;
-    text(dc, &row.detail, lower, look.fonts.normal, c.dim, flags);
+    let lists = look.lists.borrow();
+    let row = lists
+        .get(&id)
+        .and_then(|rows| rows.get(draw.itemID as usize));
+    let px = |v: i32| look.px(v) as f32;
+    let shapes = |canvas: &mut Canvas, all: Area| {
+        canvas.clear(pixel(behind));
+        if selected && row.is_some() {
+            let pill = Area::new(px(4), px(2), all.right - px(4), all.bottom - px(2));
+            canvas.fill(pill, px(9), pixel(c.selected));
+            // Marked by shape too, not only by colour.
+            let middle = all.bottom / 2.0;
+            let bar = Area::new(px(7), middle - px(9), px(10), middle + px(9));
+            let color = if c.contrast { c.on_selected } else { c.accent };
+            canvas.fill(bar, px(2), pixel(color));
+        }
+    };
+    let words = |dc: HDC, all: RECT| {
+        let Some(row) = row else { return };
+        let inner = RECT {
+            left: look.px(18),
+            right: all.right - look.px(10),
+            ..all
+        };
+        let single = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+        let (main, detail) = match (selected && c.contrast, row.dim) {
+            (true, _) => (c.on_selected, c.on_selected),
+            (false, true) => (c.dim, c.dim),
+            (false, false) => (c.text, c.dim),
+        };
+        if row.detail.is_empty() {
+            text(dc, &row.main, inner, look.fonts.normal, main, single);
+            return;
+        }
+        let middle = all.bottom / 2;
+        let upper = RECT {
+            top: look.px(6),
+            bottom: middle + look.px(1),
+            ..inner
+        };
+        let lower = RECT {
+            top: middle,
+            bottom: all.bottom - look.px(6),
+            ..inner
+        };
+        text(dc, &row.main, upper, look.fonts.bold, main, single);
+        let trim = if id == ID_PROGRAMS {
+            DT_PATH_ELLIPSIS
+        } else {
+            DT_END_ELLIPSIS
+        };
+        let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | trim;
+        text(dc, &row.detail, lower, look.fonts.normal, detail, flags);
+    };
+    buffered(dc, &rect, shapes, words);
 }
 
 /// The closed combo box, which Windows cannot draw dark by documented means.
@@ -2076,6 +2425,23 @@ unsafe extern "system" fn combo_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if message == WM_MOUSEMOVE {
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: combo,
+            dwHoverTime: 0,
+        };
+        // SAFETY: a complete structure for our own control.
+        let _ = unsafe { TrackMouseEvent(&mut track) };
+        if !HOVER.with(|h| h.replace(true)) {
+            invalidate(combo);
+        }
+    }
+    if message == WM_MOUSELEAVE {
+        HOVER.with(|h| h.set(false));
+        invalidate(combo);
+    }
     if message == WM_PAINT
         && let Some(look) = look()
     {
@@ -2088,8 +2454,12 @@ unsafe extern "system" fn combo_proc(
         let _ = unsafe { GetClientRect(combo, &mut rect) };
         // SAFETY: no pointers.
         let focused = unsafe { GetFocus() } == combo;
-        fill(dc, &rect, c.surface);
-        border(dc, &rect, if focused { c.accent } else { c.border });
+        let behind = look.behind(ID_LANGUAGE);
+        let fill = if HOVER.with(Cell::get) {
+            c.hover
+        } else {
+            c.control
+        };
         let n = send(combo, CB_GETCURSEL, 0, 0);
         let name = look
             .lists
@@ -2097,21 +2467,41 @@ unsafe extern "system" fn combo_proc(
             .get(&ID_LANGUAGE)
             .and_then(|rows| usize::try_from(n).ok().and_then(|n| rows.get(n)))
             .map_or_else(String::new, |r| r.main.clone());
-        let words = RECT {
-            left: rect.left + look.px(10),
-            right: rect.right - look.px(24),
-            ..rect
+        // "Automatic" alone would not say what is automatic.
+        let caption = with_state(|s| s.i18n.t("ui.language").to_owned()).unwrap_or_default();
+        let name = if n == 0 && !caption.is_empty() {
+            format!("{caption}: {name}")
+        } else {
+            name
         };
-        let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-        text(dc, &name, words, look.fonts.normal, c.text, flags);
-        let (x, y) = (rect.right - look.px(14), (rect.top + rect.bottom) / 2);
-        let d = look.px(4);
-        let arrow = [
-            (x - d, y - d / 2),
-            (x, y + d / 2),
-            (x + d + 1, y - d / 2 - 1),
-        ];
-        stroke(dc, &arrow, look.px(1).max(1), c.text);
+        let px = |v: i32| look.px(v) as f32;
+        let shapes = |canvas: &mut Canvas, all: Area| {
+            canvas.clear(pixel(behind));
+            canvas.fill(all, px(10), pixel(fill));
+            if c.contrast {
+                canvas.outline(all, px(10), px(1), pixel(c.border));
+            }
+            if focused {
+                canvas.outline(all, px(10), px(2), pixel(c.accent));
+            }
+            let (x, y) = (all.right - px(16), all.bottom / 2.0);
+            let chevron = [
+                (x - px(4), y - px(2)),
+                (x, y + px(2)),
+                (x + px(4), y - px(2)),
+            ];
+            canvas.line(&chevron, px(1).max(1.0) * 1.4, pixel(c.dim));
+        };
+        let words = |dc: HDC, all: RECT| {
+            let rect = RECT {
+                left: look.px(12),
+                right: all.right - look.px(28),
+                ..all
+            };
+            let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+            text(dc, &name, rect, look.fonts.normal, c.text, flags);
+        };
+        buffered(dc, &rect, shapes, words);
         // SAFETY: matches BeginPaint.
         let _ = unsafe { EndPaint(combo, &paint) };
         return LRESULT(0);
@@ -2120,20 +2510,24 @@ unsafe extern "system" fn combo_proc(
     unsafe { DefSubclassProc(combo, message, w, l) }
 }
 
-fn control_colors(look: &Look, dc: HDC, control: HWND, surface: bool) -> LRESULT {
+fn control_colors(look: &Look, dc: HDC, control: HWND) -> LRESULT {
     let c = &look.palette;
     // SAFETY: a window handle from the message.
     let id = u16::try_from(unsafe { GetDlgCtrlID(control) }).unwrap_or(0);
     let color = match look.kinds.borrow().get(&id) {
-        Some(Kind::Dim) => c.dim,
+        Some(Kind::Dim | Kind::Heading | Kind::Caption) => c.dim,
         Some(Kind::Warning) => c.warning,
         Some(Kind::Error) => c.error,
         _ => c.text,
     };
-    let (back, brush) = if surface {
-        (c.surface, look.surface_brush)
+    // The open language list is a window of its own, without an ID of ours.
+    let back = if id == 0 { c.surface } else { look.behind(id) };
+    let brush = if back == c.surface {
+        look.surface_brush
+    } else if back == c.control {
+        look.control_brush
     } else {
-        (c.window, look.window_brush)
+        look.window_brush
     };
     // SAFETY: the DC of the message.
     unsafe {
@@ -2147,22 +2541,68 @@ fn background(look: &Look, window: HWND, dc: HDC) {
     let mut rect = RECT::default();
     // SAFETY: `rect` is writable.
     let _ = unsafe { GetClientRect(window, &mut rect) };
-    fill(dc, &rect, look.palette.window);
-    for frame in look.frames.borrow().iter() {
-        // A one-pixel frame is a separator line.
-        if frame.bottom - frame.top <= look.px(1) {
-            fill(dc, frame, look.palette.border);
-        } else {
-            fill(dc, frame, look.palette.surface);
-            border(dc, frame, look.palette.border);
+    let c = &look.palette;
+    // SAFETY: no pointers.
+    let focused = unsafe { GetDlgCtrlID(GetFocus()) };
+    let px = |v: i32| look.px(v) as f32;
+    let line = px(1).max(1.0);
+    let shapes = |canvas: &mut Canvas, _: Area| {
+        canvas.clear(pixel(c.window));
+        for (frame, tone) in look.frames.borrow().iter() {
+            let frame = area(frame);
+            match tone {
+                Tone::Sidebar => {
+                    canvas.fill(frame, 0.0, pixel(c.surface));
+                    let edge = Area::new(frame.right - line, 0.0, frame.right, frame.bottom);
+                    canvas.fill(edge, 0.0, pixel(c.border));
+                }
+                Tone::Card | Tone::Field => {
+                    let radius = px(if *tone == Tone::Card { 14 } else { 10 });
+                    canvas.fill(frame, radius, pixel(c.surface));
+                    if *tone == Tone::Field && focused == i32::from(ID_FILTER) {
+                        canvas.outline(frame, radius, px(2), pixel(c.accent));
+                    } else {
+                        canvas.outline(frame, radius, line, pixel(c.border));
+                    }
+                }
+            }
         }
-    }
+    };
+    let logo = |dc: HDC, _: RECT| {
+        let Some((x, y, side)) = look.logo.get() else {
+            return;
+        };
+        // SAFETY: the handle of the running program.
+        let Ok(instance) = (unsafe { GetModuleHandleW(None) }) else {
+            return;
+        };
+        // SAFETY: an integer resource ID passed as a pointer. The icon is
+        // destroyed after drawing.
+        unsafe {
+            if let Ok(icon) = LoadImageW(
+                Some(instance.into()),
+                PCWSTR(ICON_RESOURCE as *const u16),
+                IMAGE_ICON,
+                side,
+                side,
+                LR_DEFAULTCOLOR,
+            ) {
+                let icon = HICON(icon.0);
+                let _ = DrawIconEx(dc, x, y, icon, side, side, 0, None, DI_NORMAL);
+                let _ = DestroyIcon(icon);
+            }
+        }
+    };
+    buffered(dc, &rect, shapes, logo);
 }
 
 // ---------------------------------------------------------------- messages
 
 fn closed() {
     WINDOW.with(|w| w.set(0));
+    // Owned by the window: already destroyed with it.
+    TOOLTIP.with(|t| t.set(0));
+    HOVER.with(|h| h.set(false));
     let state = STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.take()));
     if let Some(control) = state.as_ref().and_then(|s| s.host.control.as_ref()) {
         control.publish(false);
@@ -2199,15 +2639,10 @@ fn handle(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             background(&*look()?, window, HDC(w.0 as *mut _));
             return Some(LRESULT(1));
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
             let control = HWND(l.0 as *mut _);
             let dc = HDC(w.0 as *mut _);
-            return Some(control_colors(&*look()?, dc, control, false));
-        }
-        WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
-            let control = HWND(l.0 as *mut _);
-            let dc = HDC(w.0 as *mut _);
-            return Some(control_colors(&*look()?, dc, control, true));
+            return Some(control_colors(&*look()?, dc, control));
         }
         WM_TIMER if w.0 == STATUS_TIMER => refresh_statuses(),
         WM_BROWSED => {
@@ -2254,12 +2689,19 @@ fn handle(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         // The theme was chosen here, or Windows switched light/dark or contrast.
         WM_RETHEME | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
             with_state(|s| {
+                // Rebuilding destroys the focused control; give it back.
+                // SAFETY: no pointers.
+                let focus = unsafe { GetDlgCtrlID(GetFocus()) };
                 let now = theme::palette(&s.saved.settings.theme);
                 let old = look().map(|l| (l.palette.window, l.palette.text));
                 if old != Some((now.window, now.text)) {
                     restyle(window, &s.saved.settings.theme);
                 }
                 render(s);
+                if let Some(control) = u16::try_from(focus).ok().and_then(|id| item(window, id)) {
+                    // SAFETY: a child of our window.
+                    let _ = unsafe { SetFocus(Some(control)) };
+                }
             });
         }
         WM_CLOSE => command(window, ID_CANCEL, BN_CLICKED),
