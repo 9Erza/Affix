@@ -11,7 +11,7 @@ Wszystkie istotne zmiany w Affix. Format według
 ### Dodano
 
 - Wybór procesorów dopasowany do CPU: łączone przełączniki *Bez rdzeni E* i *Bez HT/SMT* w każdej regule, ramka dla każdej pamięci L3 z oznaczeniem 3D V-Cache, opisane rdzenie LP-E i nazwa procesora w `affix --topology`.
-- Przycisk *Sprawdź nową wersję* w „O programie”: otwiera stronę wydań w przeglądarce; sam Affix nie łączy się z siecią.
+- Opcjonalne sprawdzanie nowej wersji („O programie”), domyślnie wyłączone: przycisk *Sprawdź teraz* i automatyczne sprawdzanie raz dziennie. Odczytuje z GitHuba numer wersji i proponuje otwarcie strony wydań; nic nie pobiera.
 - Nowy wygląd okna ustawień: spokojniejszy układ i zaokrąglone kontrolki; jeden przycisk motywu (jak w Windows, jasny, ciemny) i przycisk w rogu z linkami do wsparcia projektu, GitHuba i erza.studio.
 - Okno ustawień: reguły dla działających programów lub wskazanego pliku `.exe`, siatka procesorów z gotowymi zestawami, statusy na żywo, wybór języka i motywu (jasny/ciemny), informacje o programie; nowa ikona.
 - Szkielet projektu: crate w Ruście, zasady bezpieczeństwa, format konfiguracji, testy czystej logiki.

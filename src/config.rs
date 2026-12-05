@@ -51,6 +51,9 @@ pub struct Settings {
     /// "auto" (follow Windows), "light" or "dark". Anything else = "auto".
     #[serde(default = "default_lang")]
     pub theme: String,
+    /// Ask GitHub for the newest version number, at most once a day.
+    #[serde(default)]
+    pub check_updates: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +73,7 @@ impl Default for Settings {
             scan_interval_ms: default_interval(),
             language: default_lang(),
             theme: default_lang(),
+            check_updates: false,
         }
     }
 }

@@ -49,7 +49,14 @@ public issue. You will get an answer as soon as possible; a fix is released with
 
 ## 6. System and data
 
-- No network: no HTTP requests, no updater, no telemetry. (Links in the About screen only open the default browser after a click.)
+- No network: no network at all, unless you enable the automatic update check or click the check button; off by
+  default. No updater (nothing is downloaded or installed) and no telemetry. (Links in the About screen only open
+  the default browser after a click.)
+- Those two exceptions send one HTTPS GET of
+  `https://raw.githubusercontent.com/9Erza/Affix/main/version.txt`, with the user agent `Affix`, no cookies, no
+  sign-in and no redirects (the system proxy settings are used). The answer is only compared as a version number,
+  with a size limit and timeouts. The automatic check runs at most once per start and once a day. The
+  administrator copy never checks.
 - No services, scheduled tasks or registry entries except the two optional autostarts, both off by default and
   switched only by the user: a value in `HKCU\...\Run`, or one scheduled task for the administrator autostart
   (section 8).
@@ -78,7 +85,7 @@ rights can replace. Otherwise any program of the user could gain administrator r
 - The elevated copy never reads or writes the user's folders: no configuration, language files or log from
   `%APPDATA%`, `%LOCALAPPDATA%` or next to a portable copy. Its log is in `Program Files\Affix`.
 - In the elevated copy *Browse* (the file picker loads other programs' extensions) and the links on the About
-  screen are turned off. `affix.exe --elevated` refuses to start from any other folder.
+  screen are turned off, and so is the update check. `affix.exe --elevated` refuses to start from any other folder.
 - The only message it accepts from programs without administrator rights is "show the settings window".
 - The task is not available when the confirmation is given with a different account than yours.
 - `affix.exe` loads libraries from the Windows system folder, not from its own, so a file planted next to the

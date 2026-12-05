@@ -34,6 +34,8 @@ mod topology;
 mod tray;
 #[cfg(windows)]
 mod ui;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod update;
 mod watcher;
 
 /// Product version. Single source: version.txt (checked by build.rs).
@@ -85,6 +87,10 @@ fn main() {
         }
         if let Some(position) = args.iter().position(|a| a == "--inspect") {
             std::process::exit(cli::inspect(args.get(position + 1).map(String::as_str)));
+        }
+        // Asked for by the tray or the settings window (SECURITY.md 6).
+        if argument(0) == Some("--check-update") {
+            std::process::exit(update::check_process());
         }
         // Used by the settings window only.
         if let Some(position) = args.iter().position(|a| a == "--browse") {

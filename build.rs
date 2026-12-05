@@ -81,6 +81,8 @@ fn link() {
     // `secur32` is not a "known DLL" and has dependencies that are not either:
     // loaded on first use, after `main` has restricted the search path.
     args.push("/DELAYLOAD:secur32.dll".to_owned());
+    // The same, and only the update check ever needs it.
+    args.push("/DELAYLOAD:winhttp.dll".to_owned());
     args.push("delayimp.lib".to_owned());
     for arg in args {
         println!("cargo:rustc-link-arg-bins={arg}");

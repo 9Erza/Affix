@@ -42,7 +42,9 @@ gra może trafić na „złe” rdzenie. Menedżer zadań pozwala to zmienić, a
 automatycznie przy każdym starcie programu. Potem znowu śpi.
 
 Chodzi o wagę: narzędzie do CPU, które samo obciąża CPU, przeczy sobie. Affix to jeden natywny plik
-wykonywalny w Ruście, bez środowiska uruchomieniowego, usług, sterowników i dostępu do sieci.
+wykonywalny w Ruście, bez środowiska uruchomieniowego, usług i sterowników. Nie łączy się
+z siecią wcale, chyba że włączysz automatyczne sprawdzanie aktualizacji albo klikniesz przycisk sprawdzania;
+domyślnie jest ono wyłączone.
 
 ## Dlaczego taki lekki
 
@@ -97,7 +99,8 @@ Affix robi dokładnie to samo co „Ustaw koligację” w Menedżerze zadań, pr
 - sprawdza tożsamość procesu (PID, czas startu, nazwa, ścieżka) na tym samym uchwycie, którym go zmienia,
   więc nigdy nie ruszy programu, który dostał numer PID po innym;
 - procesy systemowe i wszystko w `C:\Windows` są zawsze pomijane;
-- nigdy nie łączy się z internetem.
+- nie łączy się z siecią wcale, chyba że włączysz automatyczne sprawdzanie aktualizacji albo klikniesz przycisk
+  sprawdzania; domyślnie jest ono wyłączone. Sprawdzanie odczytuje z GitHuba numer wersji i nic nie pobiera.
 
 Jeśli gra albo anticheat odmówi dostępu, Affix to pokaże i odpuści, nigdy nie próbuje tego obejść.
 Żadne narzędzie nie zagwarantuje, że każdy anticheat to zaakceptuje. Szczegóły: [SECURITY.pl.md](SECURITY.pl.md).

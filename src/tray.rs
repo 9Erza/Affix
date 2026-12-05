@@ -40,7 +40,7 @@ use crate::i18n::I18n;
 use crate::log::Log;
 use crate::process::WindowsBackend;
 use crate::watcher::{self, Command, Control, Engine, Event};
-use crate::{VERSION, app, ui};
+use crate::{VERSION, app, ui, update};
 
 const MUTEX_NAME: PCWSTR = w!("Local\\9Erza.Affix");
 const CLASS_NAME: PCWSTR = w!("9Erza.Affix.Tray");
@@ -49,6 +49,8 @@ const SHOW_SETTINGS: PCWSTR = w!("9Erza.Affix.ShowSettings");
 
 /// The settings window saved the configuration.
 const WM_RELOAD: u32 = WM_APP + 2;
+/// The automatic update check ended.
+const WM_UPDATE: u32 = WM_APP + 3;
 /// Callback message of the tray icon.
 const WM_TRAY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
@@ -326,7 +328,7 @@ impl Tray {
 
     /// Reads the configuration and puts it to use. Returns what the user
     /// should be told, if anything.
-    fn load(&self) -> Option<String> {
+    fn load(&self, window: HWND) -> Option<String> {
         let mut recovered = None;
         let config = app::load_config().map(|loaded| {
             recovered = loaded.recovered_from;
@@ -369,6 +371,8 @@ impl Tray {
                 return Some(e.message(&i18n));
             }
         };
+        // Nothing unless the user switched it on.
+        update::automatic(config.settings.check_updates, (window, WM_UPDATE));
         let interval = Duration::from_millis(config.settings.scan_interval_ms.into());
         let source = (config.rules.clone(), interval);
         {
@@ -523,10 +527,21 @@ fn handle(tray: &Tray, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Opti
             }
         }
         WM_RELOAD => {
-            let problem = tray.load();
+            let problem = tray.load(window);
             tray.refresh_icon(window);
             if let Some(problem) = problem {
                 tray.notify(window, &problem);
+            }
+        }
+        // Only a newer version is worth a word; failures stay silent.
+        WM_UPDATE => {
+            if let update::Status::Newer(version) = update::status() {
+                let text = tray
+                    .active
+                    .borrow()
+                    .i18n
+                    .t_args("ui.update_tray", &[("version", &version)]);
+                tray.notify(window, &text);
             }
         }
         WM_DESTROY => {
@@ -651,7 +666,7 @@ pub fn run() -> i32 {
         // SAFETY: constant string.
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     };
-    let problem = tray.load();
+    let problem = tray.load(window);
     TRAY.with(|cell| {
         let tray = cell.get_or_init(|| tray);
         let added = tray.add_icon(window);

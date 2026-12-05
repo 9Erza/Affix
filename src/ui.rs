@@ -60,7 +60,7 @@ use crate::rules::RuleSet;
 use crate::theme::{self, Palette};
 use crate::topology::{self, CoreType, PresetId, Topology};
 use crate::watcher::{Control, Live, LiveState};
-use crate::{VERSION, app, autostart, elevated, process};
+use crate::{VERSION, app, autostart, elevated, process, update};
 
 const CLASS: PCWSTR = w!("9Erza.Affix.Settings");
 /// Resource ID of the program icon.
@@ -88,6 +88,8 @@ const ID_ENABLED: u16 = 110;
 const ID_BIND_PATH: u16 = 111;
 const ID_NO_E: u16 = 112;
 const ID_NO_SMT: u16 = 113;
+const ID_AUTO_UPDATE: u16 = 114;
+const ID_CHECK_UPDATE: u16 = 115;
 const ID_CPU_SETS: u16 = 120;
 const ID_AFFINITY: u16 = 121;
 const ID_PRESET: u16 = 130;
@@ -127,10 +129,7 @@ const LINKS: [(&str, &str); 5] = [
     ("ui.link_github", "https://github.com/9Erza"),
     ("ui.link_site", "https://erza.studio"),
     ("about.support", "https://buymeacoffee.com/9erza"),
-    (
-        "ui.check_updates",
-        "https://github.com/9Erza/Affix/releases",
-    ),
+    ("ui.update_open", "https://github.com/9Erza/Affix/releases"),
 ];
 
 // Logical (96 DPI) sizes.
@@ -200,6 +199,8 @@ struct State {
     waiting: bool,
     /// The corner button shows the links.
     links_open: bool,
+    /// The update check as the About page shows it.
+    update: update::Status,
 }
 
 impl State {
@@ -643,6 +644,7 @@ pub fn open(host: Host) -> Result<(), String> {
         admin: app::mode().elevated() || autostart::elevated_enabled(),
         waiting: false,
         links_open: false,
+        update: update::status(),
     };
     if let Some(control) = &state.host.control {
         control.publish(true);
@@ -1655,14 +1657,7 @@ fn about_page(s: &State, p: &mut Builder) -> i32 {
     p.label(t("app.name"), Kind::Title, (x, 164, w, 32));
     p.label(t("app.tagline"), Kind::Text, (x, 200, w, 20));
     let version = s.i18n.t_args("ui.version", &[("version", VERSION)]);
-    let used = p.width(&version);
-    p.label(&version, Kind::Dim, (x, 231, used, 20));
-    let (key, _) = LINKS[usize::from(LINK_RELEASES)];
-    let wide = p.button_width(t(key));
-    let id = ID_LINK + LINK_RELEASES;
-    p.button(t(key), id, Kind::Link, x + used + 16, 223, wide);
-    // A browser must not be started with administrator rights.
-    enable(p.window, id, !app::mode().elevated());
+    p.label(&version, Kind::Dim, (x, 224, w, 20));
     p.frame((x, 268, w, 108), Tone::Card);
     p.label(
         t("about.attribution"),
@@ -1679,6 +1674,7 @@ fn about_page(s: &State, p: &mut Builder) -> i32 {
         enable(p.window, id, !app::mode().elevated());
         at += width + 8;
     }
+    updates(s, p, x, w);
     let back = p.button_width(t("ui.back"));
     let x = WIDTH - MARGIN - back;
     p.button(
@@ -1690,6 +1686,47 @@ fn about_page(s: &State, p: &mut Builder) -> i32 {
         back,
     );
     height
+}
+
+/// The update check on the About page: off until asked for (SECURITY.md 6),
+/// and absent from the administrator copy.
+fn updates(s: &State, p: &mut Builder, x: i32, width: i32) {
+    if app::mode().elevated() {
+        return;
+    }
+    let t = |key| s.i18n.t(key);
+    let on = s.saved.settings.check_updates;
+    p.check(t("ui.update_auto"), ID_AUTO_UPDATE, on, x, 456);
+    p.label(t("ui.update_hint"), Kind::Dim, (x, 484, width, 20));
+    let wide = p.button_width(t("ui.update_now"));
+    p.button(
+        t("ui.update_now"),
+        ID_CHECK_UPDATE,
+        Kind::Button,
+        x,
+        516,
+        wide,
+    );
+    enable(
+        p.window,
+        ID_CHECK_UPDATE,
+        s.update != update::Status::Checking,
+    );
+    let text = match &s.update {
+        update::Status::Unknown => return,
+        update::Status::Checking => t("ui.update_checking").to_owned(),
+        update::Status::Current => t("ui.update_current").to_owned(),
+        update::Status::Failed => t("ui.update_failed").to_owned(),
+        update::Status::Newer(version) => {
+            let (key, _) = LINKS[usize::from(LINK_RELEASES)];
+            let id = ID_LINK + LINK_RELEASES;
+            let w = p.button_width(t(key));
+            p.button(t(key), id, Kind::Link, x, 556, w);
+            s.i18n.t_args("ui.update_newer", &[("version", version)])
+        }
+    };
+    let left = x + wide + 16;
+    p.label(&text, Kind::Text, (left, 523, width - wide - 16, 20));
 }
 
 // ---------------------------------------------------------------- actions
@@ -2114,6 +2151,17 @@ fn command(window: HWND, id: u16, code: u32) {
                 save_settings(s);
                 post(window, WM_RETHEME);
                 false
+            }
+            (ID_AUTO_UPDATE, BN_CLICKED) => {
+                s.saved.settings.check_updates =
+                    item(window, id).is_some_and(|c| send(c, BM_GETCHECK, 0, 0) == 1);
+                save_settings(s);
+                true
+            }
+            (ID_CHECK_UPDATE, BN_CLICKED) => {
+                update::check(None);
+                s.update = update::status();
+                true
             }
             (ID_LINKS, BN_CLICKED) => {
                 s.links_open = !s.links_open;
@@ -2770,7 +2818,18 @@ fn handle(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             let dc = HDC(w.0 as *mut _);
             return Some(control_colors(&*look()?, dc, control));
         }
-        WM_TIMER if w.0 == STATUS_TIMER => refresh_statuses(),
+        WM_TIMER if w.0 == STATUS_TIMER => {
+            refresh_statuses();
+            with_state(|s| {
+                let now = update::status();
+                if s.update != now {
+                    s.update = now;
+                    if s.page == Page::About {
+                        post(s.window, WM_REBUILD);
+                    }
+                }
+            });
+        }
         WM_BROWSED => {
             let path = BROWSED
                 .lock()

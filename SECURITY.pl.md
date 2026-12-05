@@ -50,7 +50,14 @@ chyba że wolisz inaczej.
 
 ## 6. System i dane
 
-- Bez sieci: żadnych żądań HTTP, aktualizatora ani telemetrii. (Linki w oknie O programie tylko otwierają domyślną przeglądarkę po kliknięciu.)
+- Bez sieci: program w ogóle nie łączy się z siecią, chyba że włączysz automatyczne sprawdzanie aktualizacji albo
+  klikniesz przycisk sprawdzania; domyślnie jest ono wyłączone. Nie ma aktualizatora (nic nie jest pobierane ani
+  instalowane) ani telemetrii. (Linki w oknie O programie tylko otwierają domyślną przeglądarkę po kliknięciu.)
+- Te dwa wyjątki wysyłają jedno żądanie HTTPS GET o
+  `https://raw.githubusercontent.com/9Erza/Affix/main/version.txt`, z identyfikatorem klienta `Affix`, bez
+  ciasteczek, logowania i przekierowań (z systemowymi ustawieniami proxy). Odpowiedź jest tylko porównywana jako
+  numer wersji, z limitem rozmiaru i czasu. Automatyczne sprawdzanie działa najwyżej raz na uruchomienie i raz
+  dziennie. Kopia administratora nigdy nie sprawdza.
 - Bez usług, zadań zaplanowanych i wpisów rejestru poza dwoma opcjonalnymi autostartami, domyślnie wyłączonymi
   i przełączanymi tylko przez użytkownika: wartością w `HKCU\...\Run` albo jednym zadaniem zaplanowanym dla
   autostartu jako administrator (punkt 8).
@@ -82,7 +89,7 @@ prawa administratora.
   językowych ani logu z `%APPDATA%`, `%LOCALAPPDATA%` czy obok kopii przenośnej. Jej log leży w
   `Program Files\Affix`.
 - W kopii z uprawnieniami wyłączone są *Przeglądaj* (okno wyboru pliku wczytuje rozszerzenia innych programów)
-  i linki na ekranie O programie. `affix.exe --elevated` nie uruchomi się z żadnego innego folderu.
+  i linki na ekranie O programie, a także sprawdzanie aktualizacji. `affix.exe --elevated` nie uruchomi się z żadnego innego folderu.
 - Od programów bez praw administratora przyjmuje tylko jeden komunikat: „pokaż okno ustawień”.
 - Zadania nie da się utworzyć, gdy potwierdzasz kontem innym niż własne.
 - `affix.exe` wczytuje biblioteki z folderu systemowego Windows, a nie ze swojego, więc plik podrzucony obok

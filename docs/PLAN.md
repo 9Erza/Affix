@@ -3,7 +3,7 @@
 ## 1. Goal
 One thing, done properly: the user assigns logical processors to a program (affinity or CPU Sets), and Affix
 applies it automatically every time that program starts. Out of scope for v1: priorities, EcoQoS,
-hardware monitoring, updater, telemetry, network access, services, drivers, thread affinity, more than 64 processors.
+hardware monitoring, updater, telemetry, network access (one exception: see "Updates"), services, drivers, thread affinity, more than 64 processors.
 
 Target user: a gamer or power user on Windows 10/11 x64, e.g. CS2 on a CPU with several CCDs / L3 groups
 or with P- and E-cores.
@@ -23,6 +23,8 @@ Exceeding the budget is a bug to fix before the next stage. Results are recorded
 - Rust stable, edition 2024, target `x86_64-pc-windows-msvc`.
 - Dependencies: `windows` (WinAPI), `serde` + `toml` (config and locales), and at build time only
   `embed-resource` (manifest, icon, version resource; `assets/`).
+- Release builds use `opt-level = "s"` (2026-12-05): with `3` the `.exe` was over 1 MB once the update check
+  was added (1,058,816 B against 847,360 B).
 - UI: plain Win32 (window, buttons, list boxes, one combo box). No WebView, no GPU, no frameworks. Controls are
   standard (keyboard, screen readers) but drawn by Affix: `draw` renders anti-aliased rounded shapes and line icons
   into an off-screen bitmap (no GDI+, no image files), GDI writes the text (Segoe UI Variable where present).
@@ -108,9 +110,13 @@ Presets (`--topology` lists them all), only when meaningful: `all`, `no_smt` (fi
 - The sample processors in `topology.rs` tests are synthetic, except the 7800X3D.
 
 ### Updates
-No network in v1 (owner, 2026-12-05). *Check for a new version* on the About screen only opens the GitHub
-releases page in the browser (off in the administrator copy). An optional version check against GitHub may be
-reconsidered after beta; it would need the owner's approval and a change to SECURITY.md.
+Owner decision 2026-12-05 (replaces "no network in v1"): the beta has an opt-in version check. The rule stays:
+no network at all, unless you enable the automatic update check or click the check button; off by default.
+Switch and *Check now* are on the About screen (absent in the administrator copy). `affix --check-update` is a
+short-lived process (WinHTTP, delay-loaded, never in the tray's memory) that GETs `version.txt` from `main`;
+`update.rs` compares versions (pure, tested). Automatic: once per start, once a day (`update.stamp` next to the
+log); a newer version gives a notification, failures only a status line. Nothing is downloaded or installed.
+While the repository is private the URL answers 404 ("could not check").
 
 ### Permissions
 Affix runs as a normal user. A process started as administrator or protected by an anti-cheat may deny access:

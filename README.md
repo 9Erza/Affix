@@ -43,7 +43,8 @@ program closes.
 automatically every time the program starts. Then it goes back to sleep.
 
 The whole point is weight: a CPU tool that slows the CPU down defeats itself. Affix is a single native
-executable written in Rust, with no runtime, no services, no drivers and no network access.
+executable written in Rust, with no runtime, no services and no drivers. It uses
+no network at all, unless you enable the automatic update check or click the check button; off by default.
 
 ## Why so light
 
@@ -98,7 +99,8 @@ Affix does exactly what *Set affinity* in Task Manager does, through public Wind
 - it verifies the process identity (PID + start time + name + path) on the same handle it changes, so a
   recycled PID is never touched;
 - system processes and everything under `C:\Windows` are always skipped;
-- it never connects to the internet.
+- no network at all, unless you enable the automatic update check or click the check button; off by default.
+  The check reads one version number from GitHub and downloads nothing else.
 
 If a game or anti-cheat refuses access, Affix reports it and stops — it never tries to work around it.
 No tool can guarantee that every anti-cheat accepts this. Full details: [SECURITY.md](SECURITY.md).
