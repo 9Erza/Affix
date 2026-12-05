@@ -8,6 +8,8 @@ Wszystkie istotne zmiany w Affix. Format według
 
 ## [Nieopublikowane]
 
+## [0.1.0-beta.1] - 2026-12-05
+
 ### Dodano
 
 - Reguły dla programów, po nazwie pliku albo przypięte do jednej ścieżki, stosowane do działających i nowo uruchamianych programów jako CPU Sets lub affinity. Programy chronione i systemowe nigdy nie są zmieniane.

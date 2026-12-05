@@ -1,6 +1,6 @@
 [package]
 name = "affix"
-version = "0.1.0" # Do not edit by hand: tools/Set-Version.ps1 (source: version.txt)
+version = "0.1.0-beta.1" # Do not edit by hand: tools/Set-Version.ps1 (source: version.txt)
 edition = "2024"
 description = "Feather-light CPU affinity and CPU Sets manager for Windows"
 authors = ["Eryk (9Erza)"]

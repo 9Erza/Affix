@@ -8,6 +8,8 @@ All notable changes to Affix are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-beta.1] - 2026-12-05
+
 ### Added
 
 - Per-program rules, by file name or bound to one exact path, applied to running and newly started programs as CPU Sets or affinity. Protected and Windows programs are never changed.

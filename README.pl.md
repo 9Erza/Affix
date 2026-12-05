@@ -15,15 +15,15 @@ a sam nie zużywa prawie nic.
 ![Rust](https://img.shields.io/badge/Rust-stable-B7410E?style=flat-square)
 [![CI](https://github.com/9Erza/Affix/actions/workflows/ci.yml/badge.svg)](https://github.com/9Erza/Affix/actions/workflows/ci.yml)
 [![Licencja](https://img.shields.io/badge/licencja-GPL--3.0-2EA44F?style=flat-square)](NOTICE.pl.md)
-![Wersja](https://img.shields.io/badge/version-0.1.0-EAB45D?style=flat-square)
+![Wersja](https://img.shields.io/badge/version-0.1.0--beta.1-EAB45D?style=flat-square)
 
 [Pobieranie](#pobieranie) · [Funkcje](#funkcje) · [Bezpieczeństwo](#bezpieczeństwo-i-anticheaty) · [Budowanie](#budowanie-ze-źródeł) · [Wesprzyj projekt](https://buymeacoffee.com/9erza)
 
 </div>
 
 > [!NOTE]
-> **Affix nie został jeszcze wydany.** Nie ma publicznej wersji do pobrania. Śledź
-> [historię zmian](CHANGELOG.pl.md) i [wydania na GitHubie](https://github.com/9Erza/Affix/releases).
+> **Affix jest w wersji beta.** To wersja testowa: mogą się trafić błędy,
+> [zgłoś je](https://github.com/9Erza/Affix/issues).
 
 <p align="center">
   <img src="docs/images/settings-pl-dark.png" alt="Okno ustawień Affix, ciemny motyw" width="48%">
@@ -106,12 +106,14 @@ Jeśli gra albo anticheat odmówi dostępu, Affix to pokaże i odpuści, nigdy n
 
 ## Pobieranie
 
-Jeszcze niedostępne. Pierwsze wydanie będzie przenośnym plikiem `.zip` z sumą kontrolną SHA-256 na
-[stronie wydań](https://github.com/9Erza/Affix/releases). Wymagania: **Windows 10 lub 11, 64-bit**.
+Przenośny plik `.zip` i `SHA256SUMS.txt` wersji beta są na
+[stronie wydania](https://github.com/9Erza/Affix/releases/tag/v0.1.0-beta.1). Rozpakuj i uruchom `affix.exe`.
+Plik nie jest podpisany cyfrowo, więc Windows SmartScreen może ostrzegać. Wymagania: **Windows 10 lub 11, 64-bit**.
 
 ## Pomóż sprawdzić procesory
 
-Affix był sprawdzony tylko na jednym procesorze (AMD Ryzen 7 7800X3D). Jeśli uruchamiasz go na innym, zwłaszcza
+Affix był sprawdzony tylko na jednym procesorze (AMD Ryzen 7 7800X3D), na którym autor używał go też
+z Counter-Strike 2. Jeśli uruchamiasz go na innym, zwłaszcza
 Intelu z rdzeniami P i E albo AMD z dwoma CCD, przyślij układ procesora, także gdy wszystko działa.
 W PowerShellu, w folderze z `affix.exe`:
 
