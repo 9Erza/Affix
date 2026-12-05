@@ -18,6 +18,7 @@ All notable changes to Affix are documented here. The format follows
 - English and Polish, chosen from Windows or by hand; more languages can be added with a user locale file.
 - *Start with Windows* and *Autostart as administrator* (a separate copy in `Program Files` with its own rules), both off by default.
 - Portable mode: with an empty `affix.portable` file next to `affix.exe`, the configuration and user language files stay in that folder.
+- Notifications carry the Affix icon; a configuration problem is one short sentence, details are in the log.
 - A damaged configuration file is replaced by its backup; the damaged file is kept and you are told.
 - Optional check for a new version, off by default: a *Check now* button and an automatic daily check. It reads one version number from GitHub; nothing is downloaded.
 - Command line: `affix --topology` (processor layout), `affix --watch` (apply rules without the tray), `affix --inspect <PID>` (read-only).

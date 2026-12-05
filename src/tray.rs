@@ -19,17 +19,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_SELECT, NOTIFY_ICON_DATA_FLAGS,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_SELECT, NOTIFY_ICON_DATA_FLAGS,
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowThreadProcessId, HICON,
     IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MSG, MSGFLT_ALLOW,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-    SM_CYSMICON, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WNDCLASSW, WS_OVERLAPPED,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
+    SM_CYICON, SM_CYSMICON, SYSTEM_METRICS_INDEX, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
@@ -80,6 +80,8 @@ struct Active {
 struct Tray {
     log: Arc<Log>,
     icon: HICON,
+    /// The same, large: for notifications.
+    large_icon: HICON,
     /// None when Windows refused the events: no watching at all.
     control: Option<Arc<Control>>,
     /// Started with the first usable rule; taken to join it on "Quit".
@@ -190,10 +192,15 @@ fn ask_first_instance() -> bool {
     false
 }
 
-fn load_icon(instance: HINSTANCE) -> HICON {
+/// The program icon in the size of the two system metrics.
+fn load_icon(
+    instance: HINSTANCE,
+    width: SYSTEM_METRICS_INDEX,
+    height: SYSTEM_METRICS_INDEX,
+) -> HICON {
     use windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
     // SAFETY: no pointers.
-    let (x, y) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
+    let (x, y) = unsafe { (GetSystemMetrics(width), GetSystemMetrics(height)) };
     // SAFETY: an integer resource ID passed as a pointer, as Windows expects.
     let own = unsafe {
         LoadImageW(
@@ -274,7 +281,9 @@ impl Tray {
     /// A notification next to the icon; it needs no answer.
     fn notify(&self, window: HWND, text: &str) {
         let mut data = self.data(window, NIF_INFO);
-        data.dwInfoFlags = NIIF_INFO;
+        // The program's own icon instead of the stock "information" one.
+        data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        data.hBalloonIcon = self.large_icon;
         fill(&mut data.szInfoTitle, &self.text("app.name"));
         fill(&mut data.szInfo, text);
         // SAFETY: as above.
@@ -367,7 +376,7 @@ impl Tray {
                     &format!("config not loaded: {}", e.message(&english)),
                 );
                 self.active.borrow_mut().broken = true;
-                return Some(e.message(&i18n));
+                return Some(e.notice(&i18n));
             }
         };
         self.active
@@ -645,7 +654,8 @@ pub fn run() -> i32 {
     }
     let tray = Tray {
         log: Arc::clone(&log),
-        icon: load_icon(instance),
+        icon: load_icon(instance, SM_CXSMICON, SM_CYSMICON),
+        large_icon: load_icon(instance, SM_CXICON, SM_CYICON),
         control,
         thread: Cell::new(None),
         watching: Cell::new(false),

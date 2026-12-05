@@ -33,6 +33,8 @@ name = "Polski"
 "about.license" = "Wolne oprogramowanie na licencji GNU GPL v3 z warunkami dodatkowymi (NOTICE.md). BEZ JAKIEJKOLWIEK GWARANCJI."
 "about.support" = "Wesprzyj rozwój"
 
+"notice.config_invalid" = "Affix nie czuwa: w pliku {file} jest błąd. Szczegóły są w dzienniku."
+"notice.config_read" = "Affix nie czuwa: nie można odczytać pliku {file}. Szczegóły są w dzienniku."
 "error.config_broken" = "Plik konfiguracji był uszkodzony. Affix wczytał kopię zapasową, a uszkodzony plik zachował jako {file}."
 
 "preset.all" = "Wszystkie procesory"

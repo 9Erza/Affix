@@ -57,6 +57,25 @@ impl Mode {
     }
 }
 
+/// `path` for a message to the user: a folder in `known` (name, value) that it
+/// starts with is written as `%NAME%`, ignoring ASCII case. The first one wins.
+pub fn short(path: &Path, known: &[(&str, Option<String>)]) -> String {
+    let full = path.display().to_string();
+    for (name, folder) in known {
+        let Some(folder) = folder.as_deref().map(|f| f.trim_end_matches('\\')) else {
+            continue;
+        };
+        let rest = full.get(folder.len()..);
+        let same = full
+            .get(..folder.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(folder));
+        if let Some(rest) = rest.filter(|r| same && !folder.is_empty() && r.starts_with('\\')) {
+            return format!("%{name}%{rest}");
+        }
+    }
+    full
+}
+
 /// `exe_dir` = folder of the running `.exe`.
 pub fn detect(
     elevated: bool,
@@ -87,6 +106,22 @@ mod tests {
 
     fn user() -> (Option<PathBuf>, Option<PathBuf>) {
         (Some("roaming".into()), Some("local".into()))
+    }
+
+    #[test]
+    fn user_folders_are_not_spelled_out() {
+        let known = [
+            ("APPDATA", Some(r"C:\Users\Ann\AppData\Roaming".to_owned())),
+            ("USERPROFILE", Some(r"C:\Users\Ann".to_owned())),
+        ];
+        let show = |p: &str| short(Path::new(p), &known);
+        assert_eq!(
+            show(r"c:\users\ann\appdata\roaming\Affix\config.toml"),
+            r"%APPDATA%\Affix\config.toml"
+        );
+        assert_eq!(show(r"C:\Users\Ann\a.toml"), r"%USERPROFILE%\a.toml");
+        assert_eq!(show(r"C:\Users\Annabel\a.toml"), r"C:\Users\Annabel\a.toml");
+        assert_eq!(show(r"D:\Zażółć\a.toml"), r"D:\Zażółć\a.toml");
     }
 
     #[test]

@@ -74,7 +74,29 @@ pub enum LoadError {
     Invalid(PathBuf, String),
 }
 
+/// A path as the user is shown it.
+fn shown(file: &Path) -> String {
+    let var = |name| std::env::var(name).ok();
+    paths::short(
+        file,
+        &[
+            ("APPDATA", var("APPDATA")),
+            ("USERPROFILE", var("USERPROFILE")),
+        ],
+    )
+}
+
 impl LoadError {
+    /// The notification: one short sentence. The detail goes to the log.
+    pub fn notice(&self, i18n: &I18n) -> String {
+        let say = |key: &str, file: &Path| i18n.t_args(key, &[("file", &shown(file))]);
+        match self {
+            Self::NoAppdata => self.message(i18n),
+            Self::Missing(file) | Self::Read(file, _) => say("notice.config_read", file),
+            Self::Invalid(file, _) => say("notice.config_invalid", file),
+        }
+    }
+
     pub fn message(&self, i18n: &I18n) -> String {
         let in_file = |key: &str, file: &Path, detail: &str| {
             i18n.t_args(
@@ -114,10 +136,7 @@ pub fn load_config() -> Result<Loaded, LoadError> {
 
 /// `error.config_broken` for a recovery.
 pub fn recovered_message(i18n: &I18n, broken: &Path) -> String {
-    i18n.t_args(
-        "error.config_broken",
-        &[("file", &broken.display().to_string())],
-    )
+    i18n.t_args("error.config_broken", &[("file", &shown(broken))])
 }
 
 /// Saves atomically: `.tmp`, then `ReplaceFileW`; the previous file stays as
