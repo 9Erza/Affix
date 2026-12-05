@@ -10,6 +10,8 @@ All notable changes to Affix are documented here. The format follows
 
 ### Added
 
+- Processor selection adapts to the CPU: combinable *No E cores* and *No HT/SMT* switches per rule, a box per L3 cache with 3D V-Cache marked, LP-E cores labelled, and the processor name in `affix --topology`.
+- *Check for a new version* button on the About screen: opens the releases page in the browser; Affix itself never goes online.
 - Redesigned settings window with a calmer layout and rounded controls; one theme button (follow Windows, light, dark) and a corner button that shows links to support the project, GitHub and erza.studio.
 - Settings window: rules for running programs or a chosen `.exe`, processor grid with presets, live statuses, language and light/dark theme, About; new program icon.
 - Project skeleton: Rust crate, safety rules, configuration format, pure-logic tests.

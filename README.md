@@ -62,9 +62,9 @@ These are hard limits: every release is measured against them.
 - **Two modes, honestly explained**
   - **CPU Sets** (default) — a scheduling preference; Windows can still adapt under load.
   - **Affinity** — a hard limit; the program runs *only* on the selected cores.
-- **Topology-aware presets** — all cores, no SMT siblings, P-cores, E-cores, one cache group (CCD),
-  and the core group with the **largest L3 cache** (e.g. the 3D V-Cache CCD). A preset is shown only when it
-  makes sense on your CPU.
+- **Adapts to your CPU** — per-rule switches *No E cores* and *No HT/SMT*, a box for every L3 cache (CCD) that
+  selects its cores with one click, 3D V-Cache and LP-E cores labelled when they can be told apart. You only see
+  what your processor has. `affix.exe --topology > cpu.txt` writes the layout, handy for bug reports.
 - **Self-healing** — if a game resets its own settings, Affix re-applies them (at most 5 times, then it backs off).
 - **One-click restore** — pause Affix or put every running program back exactly as it was.
 - **Tray icon and a small settings window** — pick a running program or an `.exe`, click processors, see what was applied.

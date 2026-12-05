@@ -41,6 +41,29 @@ impl L3Cache {
     }
 }
 
+/// Kind of a core on a processor with more than one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreType {
+    Performance,
+    Efficiency,
+    /// An efficiency core outside every L3 cache (Intel LP-E).
+    LowPower,
+}
+
+impl CoreType {
+    /// Short mark, the same in every language.
+    pub fn mark(self) -> &'static str {
+        match self {
+            Self::Performance => "P",
+            Self::Efficiency => "E",
+            Self::LowPower => "LP-E",
+        }
+    }
+}
+
+/// Smallest L3 that includes stacked 3D V-Cache (96 MB per die today).
+const VCACHE_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresetId {
     All,
@@ -89,6 +112,8 @@ pub struct Preset {
 
 #[derive(Debug, Clone, Default)]
 pub struct Topology {
+    /// Processor name from CPUID; empty when unknown.
+    pub brand: String,
     /// Sorted by (group, index).
     pub cpus: Vec<LogicalCpu>,
     /// Sorted by (group, first logical processor).
@@ -100,7 +125,11 @@ impl Topology {
         cpus.sort_by_key(|c| (c.group, c.index));
         l3.retain(|c| c.mask != 0);
         l3.sort_by_key(|c| (c.group, c.mask.trailing_zeros()));
-        Self { cpus, l3 }
+        Self {
+            brand: String::new(),
+            cpus,
+            l3,
+        }
     }
 
     /// More than one processor group (> 64 LP): v1 is read-only there.
@@ -124,6 +153,35 @@ impl Topology {
     /// Position in `l3` of the cache this processor uses.
     pub fn l3_of(&self, cpu: &LogicalCpu) -> Option<usize> {
         self.l3.iter().position(|c| c.contains(cpu))
+    }
+
+    /// None on a processor with one kind of cores. `p`/`e` come from the
+    /// efficiency class; an E core that no L3 cache serves, on a processor
+    /// that has L3, is a low-power one.
+    pub fn core_type(&self, cpu: &LogicalCpu) -> Option<CoreType> {
+        let top = self.cpus.iter().map(|c| c.efficiency_class).max()?;
+        if self.cpus.iter().all(|c| c.efficiency_class == top) {
+            None
+        } else if cpu.efficiency_class == top {
+            Some(CoreType::Performance)
+        } else if !self.l3.is_empty() && self.l3_of(cpu).is_none() {
+            Some(CoreType::LowPower)
+        } else {
+            Some(CoreType::Efficiency)
+        }
+    }
+
+    /// Whether `l3[n]` carries 3D V-Cache. Claimed only when all of these
+    /// hold: an AMD processor whose name says "X3D", and this cache is the
+    /// largest one and at least 64 MB. Several caches can qualify.
+    pub fn is_vcache(&self, n: usize) -> bool {
+        let largest = self.l3.iter().map(|c| c.size_bytes).max();
+        self.brand.starts_with("AMD ")
+            && self.brand.contains("X3D")
+            && self
+                .l3
+                .get(n)
+                .is_some_and(|c| c.size_bytes >= VCACHE_BYTES && Some(c.size_bytes) == largest)
     }
 
     fn select(&self, keep: impl Fn(&LogicalCpu) -> bool) -> Vec<u32> {
@@ -192,6 +250,13 @@ impl Topology {
     pub fn report(&self, i18n: &I18n) -> String {
         // Writing into a String cannot fail, so the results are ignored.
         let mut out = String::new();
+        let name = if self.brand.is_empty() {
+            i18n.t("inspect.unknown")
+        } else {
+            &self.brand
+        };
+        let _ = writeln!(out, "Affix {}", crate::VERSION);
+        let _ = writeln!(out, "{}", i18n.t_args("topology.cpu", &[("name", name)]));
         let count = |key: &str, n: usize| i18n.t_args(key, &[("count", &n.to_string())]);
         let _ = writeln!(out, "{}", count("topology.logical", self.cpus.len()));
         let _ = writeln!(out, "{}", count("topology.cores", self.core_count()));
@@ -206,6 +271,7 @@ impl Topology {
             "topology.col_l3",
             "topology.col_llc",
             "topology.col_class",
+            "topology.col_type",
         ]
         .map(|key| i18n.t(key));
         let _ = writeln!(out, "\n{}", headers.join("  "));
@@ -225,6 +291,7 @@ impl Topology {
                 self.l3_of(cpu).map_or("-".into(), |n| n.to_string()),
                 cpu.llc_index.to_string(),
                 cpu.efficiency_class.to_string(),
+                self.core_type(cpu).map_or("-", CoreType::mark).to_owned(),
             ];
             let row: Vec<String> = values
                 .iter()
@@ -248,7 +315,12 @@ impl Topology {
                     ("cpus", &ranges(&bits(cache.mask))),
                 ],
             );
-            let _ = writeln!(out, "  {line}");
+            let vcache = if self.is_vcache(n) {
+                ", 3D V-Cache"
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "  {line}{vcache}");
         }
 
         let _ = writeln!(out, "\n{}", i18n.t("topology.classes_title"));
@@ -328,7 +400,26 @@ mod win {
         if cpus.is_empty() {
             return Err(invalid_data());
         }
-        Ok(Topology::new(cpus, l3))
+        let mut topology = Topology::new(cpus, l3);
+        topology.brand = brand();
+        Ok(topology)
+    }
+
+    /// The processor name (CPUID leaves 0x8000_0002 to 4); empty without them.
+    fn brand() -> String {
+        use std::arch::x86_64::__cpuid;
+        if __cpuid(0x8000_0000).eax < 0x8000_0004 {
+            return String::new();
+        }
+        let bytes: Vec<u8> = (0x8000_0002u32..=0x8000_0004)
+            .flat_map(|leaf| {
+                let r = __cpuid(leaf);
+                [r.eax, r.ebx, r.ecx, r.edx]
+            })
+            .flat_map(u32::to_le_bytes)
+            .take_while(|&b| b != 0)
+            .collect();
+        String::from_utf8_lossy(&bytes).trim().to_owned()
     }
 
     fn invalid_data() -> Error {
@@ -481,14 +572,18 @@ mod win {
     }
 }
 
+/// Representative processors shared by the tests. Only the 7800X3D was
+/// compared with real hardware (`affix --topology`, owner's PC). Everything
+/// else is SYNTHETIC, built from published specifications: LP numbering,
+/// efficiency classes and brand strings on a real machine may differ.
 #[cfg(test)]
-mod tests {
+pub(crate) mod samples {
     use super::*;
 
     const MB: u64 = 1024 * 1024;
 
     /// `cores` = (threads, efficiency class), numbered in order.
-    fn cpus(cores: &[(u32, u8)]) -> Vec<LogicalCpu> {
+    pub fn cpus(cores: &[(u32, u8)]) -> Vec<LogicalCpu> {
         let mut out = Vec::new();
         for &(threads, class) in cores {
             let first = out.len() as u32;
@@ -506,7 +601,7 @@ mod tests {
         out
     }
 
-    fn l3(size_mb: u64, mask: u64) -> L3Cache {
+    pub fn l3(size_mb: u64, mask: u64) -> L3Cache {
         L3Cache {
             size_bytes: size_mb * MB,
             group: 0,
@@ -514,23 +609,78 @@ mod tests {
         }
     }
 
-    fn ryzen_7800x3d() -> Topology {
-        Topology::new(cpus(&[(2, 0); 8]), vec![l3(96, 0xFFFF)])
+    fn machine(brand: &str, cores: &[(u32, u8)], l3: Vec<L3Cache>) -> Topology {
+        let mut t = Topology::new(cpus(cores), l3);
+        t.brand = brand.to_owned();
+        t
     }
 
-    fn ryzen_7950x3d() -> Topology {
+    pub fn ryzen_7700x() -> Topology {
+        let name = "AMD Ryzen 7 7700X 8-Core Processor";
+        machine(name, &[(2, 0); 8], vec![l3(32, 0xFFFF)])
+    }
+
+    /// Real layout.
+    pub fn ryzen_7800x3d() -> Topology {
+        let name = "AMD Ryzen 7 7800X3D 8-Core Processor";
+        machine(name, &[(2, 0); 8], vec![l3(96, 0xFFFF)])
+    }
+
+    fn two_ccds(name: &str, first_mb: u64, second_mb: u64) -> Topology {
         // Deliberately unordered: Topology::new sorts the caches.
-        Topology::new(
-            cpus(&[(2, 0); 16]),
-            vec![l3(32, 0xFFFF_0000), l3(96, 0x0000_FFFF)],
-        )
+        let caches = vec![l3(second_mb, 0xFFFF_0000), l3(first_mb, 0x0000_FFFF)];
+        machine(name, &[(2, 0); 16], caches)
     }
 
-    fn core_14700k() -> Topology {
+    pub fn ryzen_7950x3d() -> Topology {
+        two_ccds("AMD Ryzen 9 7950X3D 16-Core Processor", 96, 32)
+    }
+
+    pub fn ryzen_9950x3d() -> Topology {
+        two_ccds("AMD Ryzen 9 9950X3D 16-Core Processor", 96, 32)
+    }
+
+    /// 16 cores with V-Cache on both dies.
+    pub fn ryzen_dual_vcache() -> Topology {
+        two_ccds("AMD Ryzen 9 9950X3D2 16-Core Processor", 96, 96)
+    }
+
+    pub fn core_12400() -> Topology {
+        let name = "12th Gen Intel(R) Core(TM) i5-12400";
+        machine(name, &[(2, 0); 6], vec![l3(18, 0x0FFF)])
+    }
+
+    pub fn core_14700k() -> Topology {
         let mut cores = vec![(2, 1); 8];
         cores.extend([(1, 0); 12]);
-        Topology::new(cpus(&cores), vec![l3(33, 0x0FFF_FFFF)])
+        let name = "Intel(R) Core(TM) i7-14700K";
+        machine(name, &cores, vec![l3(33, 0x0FFF_FFFF)])
     }
+
+    /// 8 P + 16 E without HT; the kinds alternate in the numbering.
+    pub fn core_ultra_285k() -> Topology {
+        let mut cores = Vec::new();
+        for (p, e) in [(2, 8), (4, 8), (2, 0)] {
+            cores.extend(std::iter::repeat_n((1, 1), p));
+            cores.extend(std::iter::repeat_n((1, 0), e));
+        }
+        let name = "Intel(R) Core(TM) Ultra 9 285K";
+        machine(name, &cores, vec![l3(36, 0x00FF_FFFF)])
+    }
+
+    /// Meteor Lake-H: 6 P (HT) + 8 E share the L3, 2 LP-E have none.
+    pub fn core_ultra_155h() -> Topology {
+        let mut cores = vec![(2, 1); 6];
+        cores.extend([(1, 0); 10]);
+        let name = "Intel(R) Core(TM) Ultra 7 155H";
+        machine(name, &cores, vec![l3(24, 0x000F_FFFF)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::samples::*;
+    use super::*;
 
     fn ids(t: &Topology) -> Vec<String> {
         t.presets().iter().map(|p| p.id.id()).collect()
@@ -574,6 +724,66 @@ mod tests {
         let mut no_smt = vec![0, 2, 4, 6, 8, 10, 12, 14];
         no_smt.extend(16..28);
         assert_eq!(preset(&t, PresetId::NoSmt), no_smt);
+    }
+
+    fn types(t: &Topology, kind: Option<CoreType>) -> Vec<u32> {
+        t.select(|c| t.core_type(c) == kind)
+    }
+
+    fn vcache(t: &Topology) -> Vec<bool> {
+        (0..t.l3.len()).map(|n| t.is_vcache(n)).collect()
+    }
+
+    #[test]
+    fn vcache_only_when_name_and_size_agree() {
+        assert_eq!(vcache(&ryzen_7700x()), [false]);
+        assert_eq!(vcache(&ryzen_7800x3d()), [true]);
+        assert_eq!(vcache(&ryzen_7950x3d()), [true, false]);
+        assert_eq!(vcache(&ryzen_9950x3d()), [true, false]);
+        assert_eq!(vcache(&ryzen_dual_vcache()), [true, true]);
+        assert_eq!(vcache(&core_14700k()), [false]);
+        // A big cache alone, or the name alone, is not enough.
+        let mut t = ryzen_7800x3d();
+        t.brand = "AMD EPYC 9684X 96-Core Processor".into();
+        assert_eq!(vcache(&t), [false]);
+        t.brand.clear();
+        assert_eq!(vcache(&t), [false]);
+        let mut t = ryzen_7700x();
+        t.brand = "AMD Ryzen 7 7800X3D 8-Core Processor".into();
+        assert_eq!(vcache(&t), [false]);
+    }
+
+    #[test]
+    fn core_types() {
+        let t = core_ultra_155h();
+        assert_eq!((t.cpus.len(), t.core_count()), (22, 16));
+        assert_eq!(
+            types(&t, Some(CoreType::Efficiency)),
+            (12..20).collect::<Vec<_>>()
+        );
+        assert_eq!(types(&t, Some(CoreType::LowPower)), [20, 21]);
+        assert_eq!(preset(&t, PresetId::ECores), (12..22).collect::<Vec<_>>());
+        let t = core_ultra_285k();
+        assert_eq!((t.cpus.len(), t.core_count()), (24, 24));
+        assert_eq!(ids(&t), ["all", "p_cores", "e_cores"]);
+        assert_eq!(preset(&t, PresetId::PCores), [0, 1, 10, 11, 12, 13, 22, 23]);
+        assert!(types(&t, Some(CoreType::LowPower)).is_empty());
+        for t in [ryzen_7950x3d(), core_12400()] {
+            assert_eq!(types(&t, None).len(), t.cpus.len());
+        }
+        assert_eq!(ids(&core_12400()), ["all", "no_smt"]);
+        // Without any L3 information nothing is called low-power.
+        let mut t = core_ultra_155h();
+        t.l3.clear();
+        assert!(types(&t, Some(CoreType::LowPower)).is_empty());
+    }
+
+    #[test]
+    fn report_names_the_processor_and_kinds() {
+        let (i18n, _) = I18n::load(&[]);
+        let text = core_ultra_155h().report(&i18n);
+        assert!(text.contains("Ultra 7 155H") && text.contains("LP-E"));
+        assert!(ryzen_7950x3d().report(&i18n).contains("3D V-Cache"));
     }
 
     #[test]

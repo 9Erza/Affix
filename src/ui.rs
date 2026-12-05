@@ -54,11 +54,11 @@ use windows::core::{PCWSTR, PWSTR, w};
 
 use crate::config::{Config, Mode};
 use crate::draw::{Area, Canvas, Icon};
-use crate::editor::{self, CoreKind, Item};
+use crate::editor::{self, Filter, Item};
 use crate::i18n::I18n;
 use crate::rules::RuleSet;
 use crate::theme::{self, Palette};
-use crate::topology::{self, Topology};
+use crate::topology::{self, CoreType, PresetId, Topology};
 use crate::watcher::{Control, Live, LiveState};
 use crate::{VERSION, app, autostart, elevated, process};
 
@@ -86,6 +86,8 @@ const ID_AUTOSTART: u16 = 104;
 const ID_AUTOSTART_ADMIN: u16 = 105;
 const ID_ENABLED: u16 = 110;
 const ID_BIND_PATH: u16 = 111;
+const ID_NO_E: u16 = 112;
+const ID_NO_SMT: u16 = 113;
 const ID_CPU_SETS: u16 = 120;
 const ID_AFFINITY: u16 = 121;
 const ID_PRESET: u16 = 130;
@@ -116,11 +118,19 @@ const CORNER: [(u16, &str, Icon); 3] = [
     (2, "ui.link_site", Icon::Globe),
 ];
 
-const LINKS: [(&str, &str); 4] = [
+/// Position in `LINKS` of the page with new versions.
+const LINK_RELEASES: u16 = 4;
+
+/// Affix never goes online itself: these only open the browser.
+const LINKS: [(&str, &str); 5] = [
     ("ui.link_repo", "https://github.com/9Erza/Affix"),
     ("ui.link_github", "https://github.com/9Erza"),
     ("ui.link_site", "https://erza.studio"),
     ("about.support", "https://buymeacoffee.com/9erza"),
+    (
+        "ui.check_updates",
+        "https://github.com/9Erza/Affix/releases",
+    ),
 ];
 
 // Logical (96 DPI) sizes.
@@ -138,6 +148,9 @@ const BUTTON: i32 = 34;
 const SQUARE: i32 = 36;
 /// Width of one core column in the processor grid.
 const CORE_STEP: i32 = 46;
+/// Space inside the box of one cache group, and between two boxes.
+const INSET: i32 = 10;
+const GAP: i32 = 10;
 
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(
     WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_CLIPCHILDREN.0,
@@ -219,6 +232,8 @@ enum Kind {
     },
     /// A logical processor.
     Cpu,
+    /// A switch of the selection, with an icon; filled while on.
+    Filter(Icon),
     Link,
     Icon(Icon),
 }
@@ -230,6 +245,8 @@ enum Tone {
     Card,
     /// Holds the edit box.
     Field,
+    /// The cores of one L3 cache, inside a card.
+    Group,
 }
 
 /// One owner-drawn list row.
@@ -947,14 +964,12 @@ fn render(s: &mut State) {
 
     let (room_w, room_h) = room(window, &look);
     let total = match s.page {
-        // Wide enough for the longest row of cores, if the screen allows.
+        // Wide enough for the cache groups side by side, if the screen allows.
         Page::Rules => {
-            let cores = editor::grid(&s.topology)
-                .iter()
-                .map(|g| g.cores.len() as i32)
-                .max()
-                .unwrap_or(0);
-            (RIGHT_X + MARGIN + 2 * PAD + cores * CORE_STEP).clamp(WIDTH, room_w.max(WIDTH))
+            let groups = editor::grid(&s.topology);
+            let cores: i32 = groups.iter().map(|g| g.cores.len() as i32).sum();
+            let gaps = groups.len() as i32 * (2 * INSET + GAP);
+            (RIGHT_X + MARGIN + 2 * PAD + cores * CORE_STEP + gaps).clamp(WIDTH, room_w.max(WIDTH))
         }
         Page::Picker | Page::About => WIDTH,
     };
@@ -1184,12 +1199,15 @@ fn rules_page(s: &State, p: &mut Builder) -> i32 {
         } else {
             // The card is as tall as what ends up in it.
             let top = y;
+            let first_inside = p.look.frames.borrow().len();
             let inner = p.right - 2 * PAD;
             y += if p.compact { 10 } else { PAD };
-            y = presets(s, p, x + PAD, inner, y);
+            y = presets(s, p, item, x + PAD, inner, y);
             y = cpu_grid(s, p, item, x + PAD, inner, y);
             y += if p.compact { 8 } else { 10 };
             p.frame((x, top, p.right, y - top), Tone::Card);
+            // Painted before what lies inside it.
+            p.look.frames.borrow_mut()[first_inside..].rotate_right(1);
             y += if p.compact { 10 } else { 18 };
         }
 
@@ -1280,35 +1298,88 @@ fn enable(window: HWND, id: u16, on: bool) {
     }
 }
 
-fn presets(s: &State, p: &Builder, x: i32, width: i32, mut y: i32) -> i32 {
+/// The preset buttons and the two switches, on one line while they fit.
+fn presets(s: &State, p: &Builder, item: &Item, x: i32, width: i32, mut y: i32) -> i32 {
     let mut at = x;
-    for (n, preset) in s.topology.presets().iter().enumerate() {
-        let text = preset.id.label(&s.i18n);
-        let w = p.width(&text) + 28;
+    let mut place = |w: i32| {
         if at > x && at + w > x + width {
             at = x;
             y += BUTTON + 6;
         }
-        p.button(&text, ID_PRESET + n as u16, Kind::Button, at, y, w);
+        let from = at;
         at += w + 8;
+        (from, y)
+    };
+    // The rest of the presets have a switch or a cache group of their own.
+    for (n, preset) in s.topology.presets().iter().enumerate() {
+        if !matches!(preset.id, PresetId::All | PresetId::ECores) {
+            continue;
+        }
+        let text = preset.id.label(&s.i18n);
+        let w = p.width(&text) + 28;
+        let (left, top) = place(w);
+        p.button(&text, ID_PRESET + n as u16, Kind::Button, left, top, w);
+    }
+    let cpus = &item.rule.cpus;
+    for (filter, id, key, tip, icon) in [
+        (
+            Filter::NoECores,
+            ID_NO_E,
+            "ui.no_e",
+            "ui.no_e_tip",
+            Icon::NoECores,
+        ),
+        (
+            Filter::NoSmt,
+            ID_NO_SMT,
+            "ui.no_smt",
+            "ui.no_smt_tip",
+            Icon::NoSmt,
+        ),
+    ] {
+        if !filter.offered(&s.topology) {
+            continue;
+        }
+        let text = s.i18n.t(key);
+        let w = p.width(text) + 52;
+        let (left, top) = place(w);
+        let style = BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0 | WS_GROUP.0;
+        let on = filter.is_on(&s.topology, cpus);
+        let at = (left, top, w, BUTTON);
+        p.toggle(text, id, Kind::Filter(icon), style, on, at);
+        if let Some(control) = self::item(p.window, id) {
+            tooltip(p.look, p.window, control, s.i18n.t(tip));
+        }
+        enable(p.window, id, filter.usable(&s.topology, cpus));
     }
     y + BUTTON + if p.compact { 8 } else { 14 }
 }
 
-/// Processor buttons, one column per core, grouped by L3; groups sit side by
-/// side while they fit.
+/// Processor buttons, one column per core, in a box per L3 cache; the boxes
+/// sit side by side while they fit.
 fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, width: i32, top: i32) -> i32 {
     const CELL: i32 = 40;
     const ROW: i32 = 44;
     let groups = editor::grid(&s.topology);
-    let hybrid = groups
-        .iter()
-        .flat_map(|g| &g.cores)
-        .any(|c| c.kind.is_some());
-    let per_line = ((width + CORE_STEP - CELL) / CORE_STEP).max(1);
+    let presets = s.topology.presets();
+    let kinds = || groups.iter().flat_map(|g| &g.cores).filter_map(|c| c.kind);
+    let hybrid = kinds().next().is_some();
+    let low_power = kinds().any(|k| k == CoreType::LowPower);
+    // "C14 LP-E" does not fit one line of a column.
+    let caption = if low_power { 34 } else { 18 };
+    let boxed = groups.len() > 1;
+    let inset = if boxed { INSET } else { 0 };
+    let per_line = ((width - 2 * inset + CORE_STEP - CELL) / CORE_STEP).max(1);
     let (mut left, mut y, mut line_height) = (x, top, 0);
+    // Boxes on one line get the same height.
+    let mut boxes: Vec<(i32, i32)> = Vec::new();
+    let close = |p: &Builder, boxes: &mut Vec<(i32, i32)>, y: i32, h: i32| {
+        for (at, w) in boxes.drain(..) {
+            p.frame((at, y, w, h), Tone::Group);
+        }
+    };
     for group in &groups {
-        let heading = match group.l3 {
+        let mut heading = match group.l3 {
             Some(n) => s.i18n.t_args(
                 "ui.l3",
                 &[
@@ -1316,32 +1387,53 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, width: i32, top: i3
                     ("size", &group.size_mb.to_string()),
                 ],
             ),
+            None if boxed => s.i18n.t("ui.l3_none").to_owned(),
             None => s.i18n.t("ui.l3_unknown").to_owned(),
         };
+        if group.vcache {
+            heading.push_str(" · 3D V-Cache");
+        }
+        // With several caches the heading selects the cores of its own.
+        let preset = group.l3.filter(|_| boxed).and_then(|n| {
+            presets
+                .iter()
+                .position(|preset| preset.id == PresetId::Llc(n))
+        });
         let columns = (group.cores.len() as i32).min(per_line).max(1);
-        let wide = (columns * CORE_STEP - (CORE_STEP - CELL)).max(p.width(&heading) + 4);
+        let extra = if preset.is_some() { 24 } else { 4 };
+        let content = (columns * CORE_STEP - (CORE_STEP - CELL)).max(p.width(&heading) + extra);
+        let wide = content + 2 * inset;
         if left > x && left + wide > x + width {
+            close(p, &mut boxes, y, line_height);
             left = x;
-            y += line_height + 6;
+            y += line_height + GAP;
             line_height = 0;
         }
-        p.label(&heading, Kind::Text, (left, y, wide, 20));
-        let mut core_top = y + 24;
+        let cores_left = left + inset;
+        let head = y + inset;
+        let mut core_top = head + 24;
+        if let Some(n) = preset {
+            let id = ID_PRESET + n as u16;
+            p.button(&heading, id, Kind::Button, cores_left, head, content);
+            if let Some(control) = self::item(p.window, id) {
+                tooltip(p.look, p.window, control, s.i18n.t("ui.l3_tip"));
+            }
+            core_top = head + BUTTON + 6;
+        } else {
+            p.label(&heading, Kind::Text, (cores_left, head, content, 20));
+        }
         for line in group.cores.chunks(per_line as usize) {
             let threads = line.iter().map(|c| c.lps.len()).max().unwrap_or(1) as i32;
             for (n, core) in line.iter().enumerate() {
-                let cx = left + n as i32 * CORE_STEP;
+                let cx = cores_left + n as i32 * CORE_STEP;
                 let mut name = s
                     .i18n
                     .t_args("ui.core", &[("number", &core.number.to_string())]);
-                if hybrid {
-                    name.push_str(match core.kind {
-                        Some(CoreKind::Performance) => " P",
-                        Some(CoreKind::Efficiency) => " E",
-                        None => "",
-                    });
+                if let Some(kind) = core.kind {
+                    name.push(if low_power { '\n' } else { ' ' });
+                    name.push_str(kind.mark());
                 }
-                p.label(&name, Kind::Caption, (cx, core_top, CELL, 18));
+                p.label(&name, Kind::Caption, (cx, core_top, CELL, caption));
                 for (thread, &lp) in core.lps.iter().enumerate() {
                     let id = ID_LP + lp as u16;
                     if thread > 0 {
@@ -1349,23 +1441,28 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, width: i32, top: i3
                         p.look.marks.borrow_mut().insert(id, mark);
                     }
                     let on = item.rule.cpus.contains(&lp);
-                    let place = (cx, core_top + 20 + thread as i32 * ROW, CELL, CELL);
+                    let top = core_top + caption + 2 + thread as i32 * ROW;
+                    let place = (cx, top, CELL, CELL);
                     let group = if thread == 0 { WS_GROUP.0 } else { 0 };
                     let style = BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0 | group;
                     p.toggle(&lp.to_string(), id, Kind::Cpu, style, on, place);
                 }
             }
-            core_top += 20 + threads * ROW + 2;
+            core_top += caption + 2 + threads * ROW + 2;
         }
-        line_height = line_height.max(core_top - y);
-        left += wide + 28;
+        line_height = line_height.max(core_top - y + inset);
+        if boxed {
+            boxes.push((left, wide));
+        }
+        left += wide + if boxed { GAP } else { 28 };
     }
+    close(p, &mut boxes, y, line_height);
     y += line_height + 4;
 
-    let legend = if hybrid {
-        "ui.legend_hybrid"
-    } else {
-        "ui.legend"
+    let legend = match (hybrid, low_power) {
+        (_, true) => "ui.legend_lpe",
+        (true, false) => "ui.legend_hybrid",
+        _ => "ui.legend",
     };
     if !p.compact {
         p.label(s.i18n.t(legend), Kind::Dim, (x, y, width, 20));
@@ -1558,7 +1655,14 @@ fn about_page(s: &State, p: &mut Builder) -> i32 {
     p.label(t("app.name"), Kind::Title, (x, 164, w, 32));
     p.label(t("app.tagline"), Kind::Text, (x, 200, w, 20));
     let version = s.i18n.t_args("ui.version", &[("version", VERSION)]);
-    p.label(&version, Kind::Dim, (x, 224, w, 20));
+    let used = p.width(&version);
+    p.label(&version, Kind::Dim, (x, 231, used, 20));
+    let (key, _) = LINKS[usize::from(LINK_RELEASES)];
+    let wide = p.button_width(t(key));
+    let id = ID_LINK + LINK_RELEASES;
+    p.button(t(key), id, Kind::Link, x + used + 16, 223, wide);
+    // A browser must not be started with administrator rights.
+    enable(p.window, id, !app::mode().elevated());
     p.frame((x, 268, w, 108), Tone::Card);
     p.label(
         t("about.attribution"),
@@ -1567,7 +1671,7 @@ fn about_page(s: &State, p: &mut Builder) -> i32 {
     );
     p.label(t("about.license"), Kind::Dim, (x + 20, 320, w - 40, 44));
     let mut at = x;
-    for (n, (key, _)) in LINKS.iter().enumerate() {
+    for (n, (key, _)) in LINKS.iter().take(usize::from(LINK_RELEASES)).enumerate() {
         let width = p.button_width(t(key));
         let id = ID_LINK + n as u16;
         p.button(t(key), id, Kind::Link, at, 400, width);
@@ -2015,7 +2119,7 @@ fn command(window: HWND, id: u16, code: u32) {
                 s.links_open = !s.links_open;
                 true
             }
-            (id, BN_CLICKED) if (ID_LINK..ID_LINK + 4).contains(&id) => {
+            (id, BN_CLICKED) if (ID_LINK..ID_LINK + LINKS.len() as u16).contains(&id) => {
                 open_link(window, LINKS[usize::from(id - ID_LINK)].1);
                 false
             }
@@ -2057,6 +2161,8 @@ fn edit(s: &mut State, window: HWND, id: u16) -> bool {
     match id {
         ID_ENABLED => rule.rule.enabled = checked,
         ID_BIND_PATH => rule.bind_path(checked),
+        ID_NO_E => Filter::NoECores.set(&s.topology, &mut rule.rule.cpus, checked),
+        ID_NO_SMT => Filter::NoSmt.set(&s.topology, &mut rule.rule.cpus, checked),
         ID_CPU_SETS => rule.rule.mode = Mode::CpuSets,
         ID_AFFINITY => rule.rule.mode = Mode::Affinity,
         id if (ID_PRESET..ID_LP).contains(&id) => match presets.get(usize::from(id - ID_PRESET)) {
@@ -2196,7 +2302,8 @@ fn draw_button(look: &Look, draw: &NMCUSTOMDRAW) {
         (_, _, true) => c.hover,
         _ => idle,
     };
-    let accent = !off && (kind == Kind::Primary || (on && kind == Kind::Cpu));
+    let stays = matches!(kind, Kind::Cpu | Kind::Filter(_));
+    let accent = !off && (kind == Kind::Primary || (on && stays));
     let (back, fore) = if accent {
         let back = if hot || down {
             c.accent_hover
@@ -2282,6 +2389,16 @@ fn draw_button(look: &Look, draw: &NMCUSTOMDRAW) {
                     canvas.outline(all, px(9), line, pixel(c.border));
                 }
             }
+            Kind::Filter(icon) => {
+                canvas.fill(all, px(9), pixel(back));
+                // On is also marked by shape: no border.
+                if !accent {
+                    canvas.outline(all, px(9), line, pixel(c.border));
+                }
+                let middle = all.bottom / 2.0;
+                let at = Area::new(px(10), middle - px(9), px(28), middle + px(9));
+                canvas.icon(icon, at, pixel(fore));
+            }
             Kind::Icon(icon) => {
                 canvas.fill(all, px(10), pixel(back));
                 canvas.outline(all, px(10), line, pixel(c.border));
@@ -2338,6 +2455,14 @@ fn draw_button(look: &Look, draw: &NMCUSTOMDRAW) {
                 let small = if on && !off { fore } else { c.dim };
                 text(dc, &label, upper, look.fonts.bold, fore, center);
                 text(dc, &mark, lower, look.fonts.small, small, center);
+            }
+            Kind::Filter(_) => {
+                let rect = RECT {
+                    left: look.px(34),
+                    ..all
+                };
+                let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
+                text(dc, &label, rect, look.fonts.normal, fore, flags);
             }
             Kind::Cpu | Kind::Primary => {
                 text(dc, &label, all, look.fonts.bold, fore, center);
@@ -2556,6 +2681,7 @@ fn background(look: &Look, window: HWND, dc: HDC) {
                     let edge = Area::new(frame.right - line, 0.0, frame.right, frame.bottom);
                     canvas.fill(edge, 0.0, pixel(c.border));
                 }
+                Tone::Group => canvas.outline(frame, px(10), line, pixel(c.border)),
                 Tone::Card | Tone::Field => {
                     let radius = px(if *tone == Tone::Card { 14 } else { 10 });
                     canvas.fill(frame, radius, pixel(c.surface));

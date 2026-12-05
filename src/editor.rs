@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use crate::config::{Mode, Rule};
 use crate::rules::{Problem, file_name};
 use crate::safety;
-use crate::topology::Topology;
+use crate::topology::{CoreType, Topology};
 
 /// One rule being edited. `path` is the last known full path; `rule.path` is
 /// set only while the rule is bound to it.
@@ -102,10 +102,116 @@ pub fn physical_cores(topology: &Topology, cpus: &[u32]) -> usize {
         .len()
 }
 
+// The two switches of a rule, "without E cores" and "without HT/SMT", are not
+// stored: they describe the selection. A switch is on when the selection holds
+// none of those processors, so clicks in the grid and presets move it too.
+// Turning one on or off edits the selection and keeps the other one as it was.
+
+// Sets of processors are masks: bit N = logical processor N (group 0).
+
+fn mask(lps: impl Iterator<Item = u32>) -> u64 {
+    lps.filter(|&lp| lp < 64).fold(0, |mask, lp| mask | 1 << lp)
+}
+
+/// Every thread of the cores that have a processor in `of`.
+fn whole_cores(topology: &Topology, of: u64) -> u64 {
+    let cpus = &topology.cpus;
+    mask(
+        cpus.iter()
+            .filter(|c| {
+                cpus.iter().any(|s| {
+                    s.core_index == c.core_index && s.index < 64 && of & (1 << s.index) != 0
+                })
+            })
+            .map(|c| c.index),
+    )
+}
+
+/// Logical processors that are not the first thread of their core.
+fn second_threads(topology: &Topology) -> u64 {
+    let cpus = topology.cpus.iter().enumerate();
+    mask(
+        cpus.filter(|(n, c)| {
+            topology.cpus[..*n]
+                .iter()
+                .any(|earlier| earlier.core_index == c.core_index)
+        })
+        .map(|(_, c)| c.index),
+    )
+}
+
+/// E and LP-E processors; none on a processor with one kind of cores.
+fn efficiency(topology: &Topology) -> u64 {
+    mask(
+        topology
+            .cpus
+            .iter()
+            .filter(|c| {
+                topology
+                    .core_type(c)
+                    .is_some_and(|kind| kind != CoreType::Performance)
+            })
+            .map(|c| c.index),
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoreKind {
-    Performance,
-    Efficiency,
+pub enum Filter {
+    NoECores,
+    NoSmt,
+}
+
+impl Filter {
+    fn excluded(self, topology: &Topology) -> u64 {
+        match self {
+            Self::NoECores => efficiency(topology),
+            Self::NoSmt => second_threads(topology),
+        }
+    }
+
+    /// This processor has what the switch leaves out.
+    pub fn offered(self, topology: &Topology) -> bool {
+        self.excluded(topology) != 0
+    }
+
+    pub fn is_on(self, topology: &Topology, cpus: &[u32]) -> bool {
+        !cpus.is_empty() && mask(cpus.iter().copied()) & self.excluded(topology) == 0
+    }
+
+    /// Whether flipping the switch would change anything: "without HT/SMT"
+    /// has nothing to do when no selected core has a second thread.
+    pub fn usable(self, topology: &Topology, cpus: &[u32]) -> bool {
+        let mut flipped = cpus.to_vec();
+        self.set(topology, &mut flipped, !self.is_on(topology, cpus));
+        flipped != cpus
+    }
+
+    pub fn set(self, topology: &Topology, cpus: &mut Vec<u32>, on: bool) {
+        let selected = mask(cpus.iter().copied());
+        let second = second_threads(topology);
+        let result = match (self, on) {
+            // The same cores, one thread each.
+            (Self::NoSmt, true) => whole_cores(topology, selected) & !second,
+            // The same cores, every thread.
+            (Self::NoSmt, false) => selected | whole_cores(topology, selected),
+            (Self::NoECores, _) => {
+                let e = efficiency(topology);
+                // What the other switch allows.
+                let allowed = if Self::NoSmt.is_on(topology, cpus) {
+                    !second
+                } else {
+                    u64::MAX
+                };
+                match (on, selected & !e) {
+                    // Only E cores were selected: take all the others.
+                    (true, 0) => mask(topology.cpus.iter().map(|c| c.index)) & !e & allowed,
+                    (true, rest) => rest,
+                    (false, _) => selected | (e & allowed),
+                }
+            }
+        };
+        *cpus = crate::topology::bits(result);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,7 +219,7 @@ pub struct Core {
     /// Numbered from 0 in the order they appear.
     pub number: usize,
     /// None on a processor with one kind of cores.
-    pub kind: Option<CoreKind>,
+    pub kind: Option<CoreType>,
     /// Logical processors; every one after the first is an SMT sibling.
     pub lps: Vec<u32>,
 }
@@ -121,18 +227,14 @@ pub struct Core {
 /// Cores that share one L3 cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheGroup {
-    /// Position in `Topology::l3`; None when no cache was reported.
+    /// Position in `Topology::l3`; None for cores no cache was reported for.
     pub l3: Option<usize>,
     pub size_mb: u64,
+    pub vcache: bool,
     pub cores: Vec<Core>,
 }
 
 pub fn grid(topology: &Topology) -> Vec<CacheGroup> {
-    let top = topology.cpus.iter().map(|c| c.efficiency_class).max();
-    let hybrid = topology
-        .cpus
-        .iter()
-        .any(|c| Some(c.efficiency_class) != top);
     let mut groups: Vec<CacheGroup> = Vec::new();
     // (core index, group position, position in the group)
     let mut seen: Vec<(u32, usize, usize)> = Vec::new();
@@ -146,15 +248,12 @@ pub fn grid(topology: &Topology) -> Vec<CacheGroup> {
             groups.push(CacheGroup {
                 l3,
                 size_mb: l3.map_or(0, |n| topology.l3[n].size_bytes / (1024 * 1024)),
+                vcache: l3.is_some_and(|n| topology.is_vcache(n)),
                 cores: Vec::new(),
             });
             groups.len() - 1
         });
-        let kind = hybrid.then_some(if Some(cpu.efficiency_class) == top {
-            CoreKind::Performance
-        } else {
-            CoreKind::Efficiency
-        });
+        let kind = topology.core_type(cpu);
         seen.push((cpu.core_index, g, groups[g].cores.len()));
         groups[g].cores.push(Core {
             number: seen.len() - 1,
@@ -203,8 +302,8 @@ mod tests {
         let grid = grid(&hybrid());
         assert_eq!(grid.len(), 2);
         assert_eq!(grid[0].cores[1].lps, [2, 3]);
-        assert_eq!(grid[0].cores[0].kind, Some(CoreKind::Performance));
-        assert_eq!(grid[1].cores[1].kind, Some(CoreKind::Efficiency));
+        assert_eq!(grid[0].cores[0].kind, Some(CoreType::Performance));
+        assert_eq!(grid[1].cores[1].kind, Some(CoreType::Efficiency));
         assert_eq!(grid[1].cores[1].number, 3);
     }
 
@@ -248,5 +347,71 @@ mod tests {
             Some(Problem::WindowsDir)
         );
         assert_eq!(refused("x.exe", Some(r"D:\x.exe"), win), None);
+    }
+
+    use crate::topology::samples;
+
+    fn all(t: &Topology) -> Vec<u32> {
+        t.cpus.iter().map(|c| c.index).collect()
+    }
+
+    #[test]
+    fn switches_are_offered_only_where_they_mean_something() {
+        let offered = |t: Topology| (Filter::NoECores.offered(&t), Filter::NoSmt.offered(&t));
+        assert_eq!(offered(samples::ryzen_7950x3d()), (false, true));
+        assert_eq!(offered(samples::core_12400()), (false, true));
+        assert_eq!(offered(samples::core_14700k()), (true, true));
+        assert_eq!(offered(samples::core_ultra_285k()), (true, false));
+        assert_eq!(offered(samples::core_ultra_155h()), (true, true));
+    }
+
+    #[test]
+    fn switches_combine_and_undo() {
+        let t = samples::core_ultra_155h();
+        let mut cpus = all(&t);
+        let state = |cpus: &[u32]| {
+            (
+                Filter::NoECores.is_on(&t, cpus),
+                Filter::NoSmt.is_on(&t, cpus),
+            )
+        };
+        assert_eq!(state(&cpus), (false, false));
+        Filter::NoECores.set(&t, &mut cpus, true);
+        assert_eq!(cpus, (0..12).collect::<Vec<_>>());
+        Filter::NoSmt.set(&t, &mut cpus, true);
+        assert_eq!(cpus, [0, 2, 4, 6, 8, 10]);
+        assert_eq!(state(&cpus), (true, true));
+        // Switching one off keeps the other.
+        Filter::NoECores.set(&t, &mut cpus, false);
+        assert_eq!(state(&cpus), (false, true));
+        assert_eq!(cpus.len(), 16);
+        Filter::NoSmt.set(&t, &mut cpus, false);
+        assert_eq!(cpus, all(&t));
+        assert_eq!(state(&[]), (false, false));
+    }
+
+    #[test]
+    fn switches_follow_manual_choices() {
+        let t = samples::core_14700k();
+        // Second threads of two cores: the cores stay, with their first one.
+        let mut cpus = vec![1, 3];
+        Filter::NoSmt.set(&t, &mut cpus, true);
+        assert_eq!(cpus, [0, 2]);
+        Filter::NoSmt.set(&t, &mut cpus, false);
+        assert_eq!(cpus, [0, 1, 2, 3]);
+        // Only E cores selected: leaving them out takes the P cores instead.
+        let mut cpus = vec![16, 17];
+        assert!(!Filter::NoSmt.usable(&t, &cpus));
+        Filter::NoECores.set(&t, &mut cpus, true);
+        assert_eq!(cpus, [0, 2, 4, 6, 8, 10, 12, 14]);
+    }
+
+    #[test]
+    fn cores_without_l3_are_shown() {
+        let grid = grid(&samples::core_ultra_155h());
+        assert_eq!(grid.len(), 2);
+        assert_eq!(grid[1].l3, None);
+        assert_eq!(grid[1].cores.len(), 2);
+        assert_eq!(grid[1].cores[0].kind, Some(CoreType::LowPower));
     }
 }

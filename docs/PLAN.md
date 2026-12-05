@@ -88,11 +88,29 @@ Outcomes are honest: `Applied`, `Partial(reason)`, `AccessDenied`, `IdentityMism
 `Failed(code)`. Only `Applied` is cached as done.
 
 ### Topology and presets
-Sources: `GetSystemCpuSetInformation` (ID, LP, core, LLC index, efficiency class, group) and
-`GetLogicalProcessorInformationEx(RelationCache)` (L3 size and processor mask). Presets, shown only when meaningful:
-`all`, `no_smt` (first LP of every physical core), `p_cores` / `e_cores` (hybrid CPUs only),
-`llc_N` (every LP sharing one L3; only with more than one L3), `largest_l3` (the LPs with the largest L3, e.g. a
-3D V-Cache CCD; only when L3 sizes differ). More than one processor group (> 64 LP): read-only with a message.
+Sources: `GetSystemCpuSetInformation` (ID, LP, core, LLC index, efficiency class, group),
+`GetLogicalProcessorInformationEx(RelationCache)` (L3 size and processor mask) and the CPUID processor name.
+Presets (`--topology` lists them all), only when meaningful: `all`, `no_smt` (first LP of every physical core),
+`p_cores` / `e_cores` (hybrid CPUs only), `llc_N` (every LP sharing one L3; only with more than one L3),
+`largest_l3` (only when L3 sizes differ). More than one processor group (> 64 LP): read-only with a message.
+
+- Core kinds: P = highest efficiency class, E = every other class; **LP-E** = an E core that no L3 serves on a
+  processor that reports L3. Without L3 data nothing is called LP-E.
+- **3D V-Cache** is claimed only when the name starts with `AMD ` and contains `X3D`, and the L3 is the largest
+  one and at least 64 MB (so both dies of a dual V-Cache part qualify). Otherwise nothing is claimed.
+- Settings window: buttons *All processors*, *E cores* (hybrid), one box per L3 (its heading selects that cache
+  when there are several; cores without L3 get their own box) and two switches, *No E cores* (also LP-E) and
+  *No HT/SMT*, each shown only when the CPU has such processors.
+- The switches are **not stored**: a switch is on when the selection holds none of those processors, so grid
+  clicks and presets move it. Presets replace the selection. *No HT/SMT* on keeps the same cores with one thread
+  each, off adds the other threads of the selected cores (greyed when that changes nothing). *No E cores* on
+  removes E cores (all P cores if nothing would be left), off adds them back; the other switch is respected.
+- The sample processors in `topology.rs` tests are synthetic, except the 7800X3D.
+
+### Updates
+No network in v1 (owner, 2026-12-05). *Check for a new version* on the About screen only opens the GitHub
+releases page in the browser (off in the administrator copy). An optional version check against GitHub may be
+reconsidered after beta; it would need the owner's approval and a change to SECURITY.md.
 
 ### Permissions
 Affix runs as a normal user. A process started as administrator or protected by an anti-cheat may deny access:

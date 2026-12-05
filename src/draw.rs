@@ -23,6 +23,10 @@ pub enum Icon {
     /// Source code.
     Branch,
     Globe,
+    /// A small chip, struck out: "without E cores".
+    NoECores,
+    /// Two threads, the second one struck out: "without HT/SMT".
+    NoSmt,
 }
 
 /// A rectangle given by its edges.
@@ -266,6 +270,19 @@ impl<'a> Canvas<'a> {
                     .collect();
                 path(self, &meridian);
             }
+            Icon::NoECores => {
+                for (x, y) in [(4.0, 4.0), (13.0, 4.0), (4.0, 13.0)] {
+                    self.outline(boxed(x, y, x + 7.0, y + 7.0), 1.5 * unit, width, color);
+                }
+                path(self, &[(14.0, 14.0), (20.0, 20.0)]);
+                path(self, &[(20.0, 14.0), (14.0, 20.0)]);
+            }
+            Icon::NoSmt => {
+                path(self, &[(7.0, 4.0), (7.0, 20.0)]);
+                path(self, &[(16.0, 4.0), (16.0, 11.0)]);
+                path(self, &[(13.0, 14.0), (19.0, 20.0)]);
+                path(self, &[(19.0, 14.0), (13.0, 20.0)]);
+            }
         }
     }
 }
@@ -302,7 +319,9 @@ mod tests {
     #[test]
     fn every_icon_draws_and_shapes_may_leave_the_buffer() {
         use Icon::*;
-        for icon in [Monitor, Sun, Moon, Link, Coffee, Branch, Globe] {
+        for icon in [
+            Monitor, Sun, Moon, Link, Coffee, Branch, Globe, NoECores, NoSmt,
+        ] {
             let mut pixels = vec![0; 48 * 48];
             let mut canvas = Canvas::new(&mut pixels, 48, 48).unwrap();
             canvas.icon(icon, Area::new(0.0, 0.0, 48.0, 48.0), 0xFFFFFF);
