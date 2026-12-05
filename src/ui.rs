@@ -1608,6 +1608,14 @@ fn filtered(s: &State) -> Vec<usize> {
 }
 
 fn program_rows(s: &State) -> Vec<Row> {
+    // Not a program: `shown` is empty, so it cannot be picked.
+    if s.shown.is_empty() {
+        return vec![Row {
+            main: s.i18n.t("ui.pick_none").to_owned(),
+            detail: String::new(),
+            dim: true,
+        }];
+    }
     s.shown
         .iter()
         .filter_map(|&n| s.programs.get(n))

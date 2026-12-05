@@ -18,6 +18,7 @@ Wszystkie istotne zmiany w Affix. Format według
 - Polski i angielski, wybierane według Windows albo ręcznie; kolejny język można dodać własnym plikiem.
 - *Uruchamiaj z Windows* i *Autostart jako administrator* (osobna kopia w `Program Files` z własnymi regułami), oba domyślnie wyłączone.
 - Tryb przenośny: gdy obok `affix.exe` leży pusty plik `affix.portable`, konfiguracja i własne pliki językowe zostają w tym folderze.
+- Dymek ikony w zasobniku nie zasłania otwartego menu, a lista programów informuje, gdy żaden nie pasuje do filtra.
 - Powiadomienia mają ikonę Affix; problem z konfiguracją to jedno krótkie zdanie, szczegóły są w dzienniku.
 - Uszkodzony plik konfiguracji jest zastępowany kopią zapasową; uszkodzony plik zostaje zachowany, a program o tym informuje.
 - Opcjonalne sprawdzanie nowej wersji, domyślnie wyłączone: przycisk *Sprawdź teraz* i automatyczne sprawdzanie raz dziennie. Odczytuje z GitHuba numer wersji; nic nie pobiera.

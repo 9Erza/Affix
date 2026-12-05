@@ -96,6 +96,14 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Posted to the owner (in `wParam`, with the menu's message) after the menu
+/// closed. Not an item ID: those fit in 16 bits.
+pub const CLOSED: usize = 0x1_0000;
+
+pub fn is_open() -> bool {
+    popup().is_some()
+}
+
 /// Destroys the menu if it is open.
 pub fn close() {
     // Taken out first: destroying sends messages back here. The fonts live in
@@ -103,6 +111,9 @@ pub fn close() {
     if let Some(popup) = POPUP.with(|p| p.borrow_mut().take()) {
         // SAFETY: our own window.
         let _ = unsafe { DestroyWindow(popup.window) };
+        // SAFETY: a message without pointers to the menu's owner.
+        let _ =
+            unsafe { PostMessageW(Some(popup.owner), popup.message, WPARAM(CLOSED), LPARAM(0)) };
     }
 }
 

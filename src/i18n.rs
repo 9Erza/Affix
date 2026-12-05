@@ -285,7 +285,7 @@ mod tests {
         let (i18n, _) = I18n::load(&[]);
         assert_eq!(
             i18n.t_args("tray.tooltip", &[("count", "3")]),
-            "Affix: 3 rule(s) active"
+            "Affix: active rules: 3"
         );
     }
 }

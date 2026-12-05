@@ -247,10 +247,14 @@ impl Tray {
     }
 
     fn icon_data(&self, window: HWND) -> NOTIFYICONDATAW {
-        let mut data = self.data(window, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
+        let mut data = self.data(window, NIF_MESSAGE | NIF_ICON | NIF_TIP);
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = self.icon;
-        fill(&mut data.szTip, &self.tooltip());
+        // The tooltip would cover the open menu: none while it is open.
+        if !menu::is_open() {
+            data.uFlags |= NIF_SHOWTIP;
+            fill(&mut data.szTip, &self.tooltip());
+        }
         data
     }
 
@@ -461,6 +465,7 @@ impl Tray {
             self.log
                 .write(&stamp(), &format!("tray menu not opened: {e}"));
         }
+        self.refresh_icon(window);
     }
 
     /// What was chosen in the menu; 0 = dismissed with Esc.
@@ -528,6 +533,8 @@ fn handle(tray: &Tray, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Opti
                 _ => {}
             }
         }
+        // The tooltip comes back; a menu opened again meanwhile keeps it off.
+        WM_MENU if w.0 == menu::CLOSED => tray.refresh_icon(window),
         WM_MENU => tray.chosen(window, w.0),
         WM_RELOAD => {
             let problem = tray.load(window);
