@@ -75,6 +75,9 @@ Pure logic has no WinAPI and has tests.
   (exe, reason) error at most once per 60 s. Log messages are for diagnostics and stay in English.
 
 ### Watcher (one tick)
+Default `scan_interval_ms` is 3000 (owner decision 2026-12-05, was 2000): the full snapshot under process churn is
+the main CPU cost, and 3 s keeps it within the budget.
+
 1. `K32EnumProcesses`: PIDs only (cheap). `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` (PID + file name of every
    process) is taken only when a PID is new or has moved in the list, and at least every 60 s; otherwise the last
    snapshot, minus exited processes, is used.

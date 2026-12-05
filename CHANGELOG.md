@@ -12,6 +12,7 @@ All notable changes to Affix are documented here. The format follows
 
 - Per-program rules, by file name or bound to one exact path, applied to running and newly started programs as CPU Sets or affinity. Protected and Windows programs are never changed.
 - A setting that a program changes is re-applied, at most five times per instance.
+- Programs are checked every 3 seconds by default, so a rule applies within about that time after a start (`scan_interval_ms`).
 - Tray icon with *Pause*, *Restore all* (puts running programs back to their original settings) and *Quit*, in a menu styled like the settings window, light or dark; only one instance runs at a time.
 - Settings window: rules for running programs or a chosen `.exe`, live statuses, light, dark or Windows theme, and an About screen with links.
 - Processor selection adapts to the CPU: combinable *Disable E cores* and *Disable HT* (Intel) or *Disable SMT* (AMD) switches per rule, for that program only, a box per L3 cache with 3D V-Cache marked, and LP-E cores labelled.

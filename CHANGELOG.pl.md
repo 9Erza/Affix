@@ -12,6 +12,7 @@ Wszystkie istotne zmiany w Affix. Format według
 
 - Reguły dla programów, po nazwie pliku albo przypięte do jednej ścieżki, stosowane do działających i nowo uruchamianych programów jako CPU Sets lub affinity. Programy chronione i systemowe nigdy nie są zmieniane.
 - Ustawienie zmienione przez program jest przywracane, najwyżej pięć razy dla każdego uruchomienia.
+- Programy są domyślnie sprawdzane co 3 sekundy, więc reguła zaczyna działać mniej więcej w tym czasie po ich uruchomieniu (`scan_interval_ms`).
 - Ikona w zasobniku z poleceniami *Wstrzymaj*, *Przywróć wszystko* (pierwotne ustawienia działających programów) i *Zamknij*, w menu o wyglądzie okna ustawień, jasnym albo ciemnym; działa tylko jedna kopia programu.
 - Okno ustawień: reguły dla działających programów lub wskazanego pliku `.exe`, statusy na żywo, motyw jasny, ciemny albo zgodny z Windows oraz ekran „O programie” z linkami.
 - Wybór procesorów dopasowany do CPU: łączone przełączniki *Wyłącz rdzenie E* i *Wyłącz HT* (Intel) albo *Wyłącz SMT* (AMD) w każdej regule, tylko dla tego programu, ramka dla każdej pamięci L3 z oznaczeniem 3D V-Cache i opisane rdzenie LP-E.

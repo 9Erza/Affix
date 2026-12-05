@@ -85,7 +85,7 @@ fn default_true() -> bool {
     true
 }
 fn default_interval() -> u32 {
-    2_000
+    3_000
 }
 fn default_lang() -> String {
     "auto".into()
