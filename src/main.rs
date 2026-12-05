@@ -19,9 +19,13 @@ mod draw;
 mod editor;
 #[cfg(windows)]
 mod elevated;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod flyout;
 mod i18n;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod log;
+#[cfg(windows)]
+mod menu;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod paths;
 mod process;

@@ -20,27 +20,26 @@ use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFil
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFY_ICON_DATA_FLAGS, NOTIFYICON_VERSION_4,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_SELECT, NOTIFY_ICON_DATA_FLAGS,
+    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu,
-    CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetMessageW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
-    LoadIconW, LoadImageW, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_NULL, WNDCLASSW, WS_OVERLAPPED,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowThreadProcessId, HICON,
+    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MSG, MSGFLT_ALLOW,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+    SM_CYSMICON, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::config::{Config, Rule};
+use crate::draw::Icon;
 use crate::i18n::I18n;
 use crate::log::Log;
 use crate::process::WindowsBackend;
 use crate::watcher::{self, Command, Control, Engine, Event};
-use crate::{VERSION, app, ui, update};
+use crate::{VERSION, app, menu, theme, ui, update};
 
 const MUTEX_NAME: PCWSTR = w!("Local\\9Erza.Affix");
 const CLASS_NAME: PCWSTR = w!("9Erza.Affix.Tray");
@@ -51,6 +50,8 @@ const SHOW_SETTINGS: PCWSTR = w!("9Erza.Affix.ShowSettings");
 const WM_RELOAD: u32 = WM_APP + 2;
 /// The automatic update check ended.
 const WM_UPDATE: u32 = WM_APP + 3;
+/// A command chosen in the tray menu.
+const WM_MENU: u32 = WM_APP + 4;
 /// Callback message of the tray icon.
 const WM_TRAY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
@@ -66,6 +67,8 @@ const CMD_QUIT: usize = 4;
 /// What the configuration says now.
 struct Active {
     i18n: I18n,
+    /// `settings.theme`, for the menu.
+    theme: String,
     /// Rules in use.
     rules: usize,
     /// The configuration could not be used.
@@ -91,12 +94,8 @@ struct Tray {
 
 thread_local! {
     // Set once before the window gets any message that needs it; never
-    // mutably borrowed, so the menu's modal loop may re-enter freely.
+    // mutably borrowed, so a call that sends messages may re-enter freely.
     static TRAY: OnceCell<Tray> = const { OnceCell::new() };
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
 }
 
 /// Copies as much as fits, keeping the final NUL and whole characters.
@@ -371,6 +370,10 @@ impl Tray {
                 return Some(e.message(&i18n));
             }
         };
+        self.active
+            .borrow_mut()
+            .theme
+            .clone_from(&config.settings.theme);
         // Nothing unless the user switched it on.
         update::automatic(config.settings.check_updates, (window, WM_UPDATE));
         let interval = Duration::from_millis(config.settings.scan_interval_ms.into());
@@ -425,56 +428,46 @@ impl Tray {
     }
 
     fn menu(&self, window: HWND, at: POINT) {
-        // SAFETY: no pointers.
-        let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-            return;
-        };
-        let watching = if self.watching.get() {
-            MF_STRING
+        let watching = self.watching.get();
+        let (pause, pause_icon) = if self.paused.get() {
+            ("tray.resume", Icon::Play)
         } else {
-            MF_STRING | MF_GRAYED
-        };
-        let pause = if self.paused.get() {
-            "tray.resume"
-        } else {
-            "tray.pause"
+            ("tray.pause", Icon::Pause)
         };
         let items = [
-            (MF_STRING, CMD_SETTINGS, "tray.settings"),
-            (watching, CMD_PAUSE, pause),
-            (watching, CMD_RESTORE, "tray.restore_all"),
-            (MF_SEPARATOR, 0, ""),
-            (MF_STRING, CMD_QUIT, "tray.quit"),
-        ];
-        for (flags, id, key) in items {
-            let text = if key.is_empty() {
-                wide("")
-            } else {
-                wide(&self.text(key))
-            };
-            // SAFETY: `text` is NUL-terminated and Windows copies it.
-            let _ = unsafe { AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr())) };
+            (CMD_SETTINGS, "tray.settings", Icon::Sliders, true),
+            (CMD_PAUSE, pause, pause_icon, watching),
+            (CMD_RESTORE, "tray.restore_all", Icon::Restore, watching),
+            (CMD_QUIT, "tray.quit", Icon::Power, true),
+        ]
+        .map(|(id, key, icon, enabled)| menu::Item {
+            id: id as u16,
+            text: self.text(key),
+            icon,
+            enabled,
+            separated: id == CMD_QUIT,
+        });
+        let palette = theme::palette(&self.active.borrow().theme);
+        if let Err(e) = menu::open(window, WM_MENU, at, palette, items.into()) {
+            self.log
+                .write(&stamp(), &format!("tray menu not opened: {e}"));
         }
-        // Without the foreground the menu would not close on an outside click.
-        // SAFETY: our own window.
-        let _ = unsafe { SetForegroundWindow(window) };
-        // SAFETY: the menu and the window are valid for the whole call.
-        let chosen = unsafe {
-            TrackPopupMenu(
-                menu,
-                TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RETURNCMD,
-                at.x,
-                at.y,
-                None,
-                window,
-                None,
-            )
-        };
-        // SAFETY: our window and a message without data (documented menu quirk).
-        let _ = unsafe { PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0)) };
-        // SAFETY: the menu is ours and no longer shown.
-        let _ = unsafe { DestroyMenu(menu) };
-        self.command(window, chosen.0 as usize);
+    }
+
+    /// What was chosen in the menu; 0 = dismissed with Esc.
+    fn chosen(&self, window: HWND, id: usize) {
+        if id == 0 {
+            menu::close();
+            // The keyboard goes back to the notification area.
+            let data = self.data(window, NOTIFY_ICON_DATA_FLAGS(0));
+            // SAFETY: a complete structure with its size set.
+            let _ = unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &data) };
+        } else {
+            // While the menu is still in front: the settings window can then
+            // take the foreground over from it.
+            self.command(window, id);
+            menu::close();
+        }
     }
 
     fn command(&self, window: HWND, id: usize) {
@@ -526,6 +519,7 @@ fn handle(tray: &Tray, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Opti
                 _ => {}
             }
         }
+        WM_MENU => tray.chosen(window, w.0),
         WM_RELOAD => {
             let problem = tray.load(window);
             tray.refresh_icon(window);
@@ -545,6 +539,7 @@ fn handle(tray: &Tray, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Opti
             }
         }
         WM_DESTROY => {
+            menu::close();
             ui::close();
             tray.remove_icon(window);
             // SAFETY: no pointers.
@@ -656,6 +651,7 @@ pub fn run() -> i32 {
         watching: Cell::new(false),
         active: RefCell::new(Active {
             i18n: I18n::load(&[]).0,
+            theme: String::new(),
             rules: 0,
             broken: false,
             source: (Vec::new(), Duration::ZERO),
@@ -691,8 +687,8 @@ pub fn run() -> i32 {
     let mut message = MSG::default();
     // SAFETY: `message` is writable. 0 = WM_QUIT, -1 = error: both end the loop.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        // Tab, Enter and Esc in the settings window.
-        if ui::dialog_message(&message) {
+        // Keys of the tray menu; Tab, Enter and Esc in the settings window.
+        if menu::handle_message(&message) || ui::dialog_message(&message) {
             continue;
         }
         // SAFETY: a message just received.

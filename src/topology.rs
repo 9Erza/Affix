@@ -89,10 +89,11 @@ impl PresetId {
     }
 
     /// Translated name shown to the user.
-    pub fn label(self, i18n: &I18n) -> String {
+    /// `smt`: the vendor's word for it, see `Topology::smt_key`.
+    pub fn label(self, i18n: &I18n, smt: &str) -> String {
         let key = match self {
             Self::All => "preset.all",
-            Self::NoSmt => "preset.no_smt",
+            Self::NoSmt => return i18n.t_args("preset.no_smt", &[("smt", smt)]),
             Self::PCores => "preset.p_cores",
             Self::ECores => "preset.e_cores",
             Self::Llc(n) => return i18n.t_args("preset.llc", &[("index", &n.to_string())]),
@@ -129,6 +130,16 @@ impl Topology {
             brand: String::new(),
             cpus,
             l3,
+        }
+    }
+
+    /// What the vendor calls two threads on a core: Intel "HT", AMD and
+    /// anything else "SMT". The key of the word in the locales.
+    pub fn smt_key(&self) -> &'static str {
+        if self.brand.contains("Intel") {
+            "ui.term_ht"
+        } else {
+            "ui.term_smt"
         }
     }
 
@@ -350,7 +361,7 @@ impl Topology {
             let _ = writeln!(
                 out,
                 "  {} [{}] ({}): {}",
-                preset.id.label(i18n),
+                preset.id.label(i18n, i18n.t(self.smt_key())),
                 preset.id.id(),
                 preset.cpus.len(),
                 ranges(&preset.cpus)
@@ -805,13 +816,20 @@ mod tests {
     }
 
     #[test]
+    fn thread_word_follows_the_vendor() {
+        assert_eq!(core_14700k().smt_key(), "ui.term_ht");
+        assert_eq!(ryzen_7950x3d().smt_key(), "ui.term_smt");
+        assert_eq!(Topology::default().smt_key(), "ui.term_smt");
+    }
+
+    #[test]
     fn report_is_translated() {
         let (mut i18n, _) = I18n::load(&[]);
         for lang in ["en", "pl"] {
             i18n.select(lang, "");
             let text = ryzen_7950x3d().report(&i18n);
-            assert!(text.contains(&PresetId::LargestL3.label(&i18n)));
-            assert!(text.contains(&PresetId::Llc(1).label(&i18n)));
+            assert!(text.contains(&PresetId::LargestL3.label(&i18n, "SMT")));
+            assert!(text.contains(&PresetId::Llc(1).label(&i18n, "SMT")));
             assert!(text.contains("96 MB"));
             // No untranslated key and no unfilled placeholder.
             assert!(!text.contains("preset.") && !text.contains("topology."));

@@ -27,6 +27,13 @@ pub enum Icon {
     NoECores,
     /// Two threads, the second one struck out: "without HT/SMT".
     NoSmt,
+    /// Settings: two sliders.
+    Sliders,
+    Pause,
+    Play,
+    /// An arrow going back round.
+    Restore,
+    Power,
 }
 
 /// A rectangle given by its edges.
@@ -283,6 +290,40 @@ impl<'a> Canvas<'a> {
                 path(self, &[(13.0, 14.0), (19.0, 20.0)]);
                 path(self, &[(19.0, 14.0), (13.0, 20.0)]);
             }
+            Icon::Sliders => {
+                for (y, knob) in [(7.0, 15.0), (17.0, 9.0)] {
+                    path(self, &[(3.0, y), (knob - 3.0, y)]);
+                    path(self, &[(knob + 3.0, y), (21.0, y)]);
+                    ring(self, at(knob, y), 3.0);
+                }
+            }
+            Icon::Pause => {
+                for x in [8.5, 15.5] {
+                    path(self, &[(x, 5.0), (x, 19.0)]);
+                }
+            }
+            Icon::Play => path(self, &[(7.0, 4.5), (19.0, 12.0), (7.0, 19.5), (7.0, 4.5)]),
+            Icon::Restore => {
+                // Most of a circle, with an arrow head at the top left.
+                let arc: Vec<(f32, f32)> = (0..=24)
+                    .map(|n| {
+                        let angle = (-145.0 + n as f32 * 12.5).to_radians();
+                        (12.0 + angle.cos() * 8.5, 12.5 + angle.sin() * 8.5)
+                    })
+                    .collect();
+                path(self, &arc);
+                path(self, &[(4.0, 3.0), (5.0, 7.6), (9.6, 7.6)]);
+            }
+            Icon::Power => {
+                let arc: Vec<(f32, f32)> = (0..=24)
+                    .map(|n| {
+                        let angle = (-55.0 + n as f32 * (290.0 / 24.0)).to_radians();
+                        (12.0 + angle.cos() * 8.5, 13.0 + angle.sin() * 8.5)
+                    })
+                    .collect();
+                path(self, &arc);
+                path(self, &[(12.0, 3.0), (12.0, 11.0)]);
+            }
         }
     }
 }
@@ -320,7 +361,8 @@ mod tests {
     fn every_icon_draws_and_shapes_may_leave_the_buffer() {
         use Icon::*;
         for icon in [
-            Monitor, Sun, Moon, Link, Coffee, Branch, Globe, NoECores, NoSmt,
+            Monitor, Sun, Moon, Link, Coffee, Branch, Globe, NoECores, NoSmt, Sliders, Pause, Play,
+            Restore, Power,
         ] {
             let mut pixels = vec![0; 48 * 48];
             let mut canvas = Canvas::new(&mut pixels, 48, 48).unwrap();

@@ -272,8 +272,8 @@ impl Row {
     }
 }
 
-struct Fonts {
-    normal: HFONT,
+pub(crate) struct Fonts {
+    pub(crate) normal: HFONT,
     bold: HFONT,
     small: HFONT,
     heading: HFONT,
@@ -281,13 +281,13 @@ struct Fonts {
 }
 
 /// Everything painting needs.
-struct Look {
-    palette: Palette,
+pub(crate) struct Look {
+    pub(crate) palette: Palette,
     window_brush: HBRUSH,
     surface_brush: HBRUSH,
     control_brush: HBRUSH,
     dpi: u32,
-    fonts: Fonts,
+    pub(crate) fonts: Fonts,
     kinds: RefCell<HashMap<u16, Kind>>,
     /// Small second line of a processor button.
     marks: RefCell<HashMap<u16, String>>,
@@ -301,7 +301,7 @@ struct Look {
 }
 
 impl Look {
-    fn new(palette: Palette, dpi: u32) -> Rc<Self> {
+    pub(crate) fn new(palette: Palette, dpi: u32) -> Rc<Self> {
         let mut metrics = NONCLIENTMETRICSW {
             cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
             ..Default::default()
@@ -384,7 +384,7 @@ impl Look {
         }
     }
 
-    fn px(&self, logical: i32) -> i32 {
+    pub(crate) fn px(&self, logical: i32) -> i32 {
         logical * self.dpi as i32 / 96
     }
 
@@ -397,7 +397,7 @@ impl Look {
     }
 
     /// Width of `text` in logical pixels.
-    fn measure(&self, window: HWND, text: &str, font: HFONT) -> i32 {
+    pub(crate) fn measure(&self, window: HWND, text: &str, font: HFONT) -> i32 {
         let text: Vec<u16> = text.encode_utf16().collect();
         let mut size = SIZE::default();
         // SAFETY: our window; the DC is released below, `size` is writable.
@@ -1317,7 +1317,11 @@ fn presets(s: &State, p: &Builder, item: &Item, x: i32, width: i32, mut y: i32) 
         if !matches!(preset.id, PresetId::All | PresetId::ECores) {
             continue;
         }
-        let text = preset.id.label(&s.i18n);
+        // Shorter than the report's name, to match the switch next to it.
+        let text = match preset.id {
+            PresetId::ECores => s.i18n.t("ui.e_cores").to_owned(),
+            id => id.label(&s.i18n, s.i18n.t(s.topology.smt_key())),
+        };
         let w = p.width(&text) + 28;
         let (left, top) = place(w);
         p.button(&text, ID_PRESET + n as u16, Kind::Button, left, top, w);
@@ -1342,7 +1346,8 @@ fn presets(s: &State, p: &Builder, item: &Item, x: i32, width: i32, mut y: i32) 
         if !filter.offered(&s.topology) {
             continue;
         }
-        let text = s.i18n.t(key);
+        let smt = s.i18n.t(s.topology.smt_key());
+        let text = &s.i18n.t_args(key, &[("smt", smt)]);
         let w = p.width(text) + 52;
         let (left, top) = place(w);
         let style = BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0 | WS_GROUP.0;
@@ -1439,7 +1444,7 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, width: i32, top: i3
                 for (thread, &lp) in core.lps.iter().enumerate() {
                     let id = ID_LP + lp as u16;
                     if thread > 0 {
-                        let mark = s.i18n.t("ui.mark_smt").to_owned();
+                        let mark = s.i18n.t(s.topology.smt_key()).to_owned();
                         p.look.marks.borrow_mut().insert(id, mark);
                     }
                     let on = item.rule.cpus.contains(&lp);
@@ -1467,7 +1472,9 @@ fn cpu_grid(s: &State, p: &mut Builder, item: &Item, x: i32, width: i32, top: i3
         _ => "ui.legend",
     };
     if !p.compact {
-        p.label(s.i18n.t(legend), Kind::Dim, (x, y, width, 20));
+        let smt = s.i18n.t(s.topology.smt_key());
+        let legend = s.i18n.t_args(legend, &[("smt", smt)]);
+        p.label(&legend, Kind::Dim, (x, y, width, 20));
         y += 24;
     }
     let cores = editor::physical_cores(&s.topology, &item.rule.cpus);
@@ -2227,7 +2234,7 @@ fn edit(s: &mut State, window: HWND, id: u16) -> bool {
 // ---------------------------------------------------------------- drawing
 
 /// `0x00RRGGBB`, as the pixel buffer wants it.
-fn pixel(color: COLORREF) -> u32 {
+pub(crate) fn pixel(color: COLORREF) -> u32 {
     let v = color.0;
     ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF)
 }
@@ -2243,7 +2250,7 @@ fn area(rect: &RECT) -> Area {
 
 /// Draws `rect` off screen and copies it to `dc` in one step: `shapes` fills
 /// the pixels, then `words` writes on them. Both work from (0, 0).
-fn buffered(
+pub(crate) fn buffered(
     dc: HDC,
     rect: &RECT,
     shapes: impl FnOnce(&mut Canvas, Area),
@@ -2301,7 +2308,7 @@ fn buffered(
     let _ = unsafe { DeleteObject(bitmap.into()) };
 }
 
-fn text(
+pub(crate) fn text(
     dc: HDC,
     value: &str,
     mut rect: RECT,

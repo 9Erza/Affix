@@ -34,7 +34,7 @@ Exceeding the budget is a bug to fix before the next stage. Results are recorded
   and, on Windows 11, `DWMWA_CAPTION_COLOR` / `DWMWA_TEXT_COLOR` for the title bar, `SetWindowTheme` with empty
   names so tooltips accept colours; the Windows app mode is read from
   `HKCU\...\Themes\Personalize\AppsUseLightTheme`. No undocumented uxtheme calls, so these stay light: list
-  scroll bars, the frame and scroll bar of the open language list, the tray menu and the file picker.
+  scroll bars, the frame and scroll bar of the open language list and the file picker.
   High contrast uses the system colours.
 - Manifest: `asInvoker`, DPI `PerMonitorV2`, Common Controls 6, `supportedOS` Windows 10/11.
 - Version resource (`FileVersion`, `ProductVersion`) generated from `version.txt` by `build.rs`.
@@ -48,7 +48,16 @@ affix.exe
 ```
 Modules (`src/`): `config` (TOML, atomic save), `i18n` (languages), `safety` (hard rules, pure logic),
 `topology` (CPU Sets + L3), `process` (one handle: verify → change), `watcher`, `tray`, `editor` (what the
-settings window edits, pure), `ui` (the window), `theme` (colours), `draw` (shapes and icons, pure).
+settings window edits, pure), `ui` (the window), `theme` (colours), `draw` (shapes and icons, pure), `menu` (the tray menu), `flyout` (its place
+and keyboard order, pure).
+
+Tray menu (owner decision 2026-12-05): an own popup drawn like the window, created on demand and destroyed
+when it closes (focus loss, Esc, a command). Items are real buttons (screen readers); Up, Down, Tab, Home,
+End, Enter, Space; the mouse moves the same highlight. It opens next to the anchor inside the monitor's work
+area, sized by that monitor's DPI; rounded corners and shadow come from DWM on Windows 11 (square with a
+border on Windows 10). No message filter is added for it (SECURITY.md 8).
+
+The word for second threads follows the processor name: "HT" for Intel, otherwise "SMT".
 
 The settings window is destroyed on close. *Browse* runs the Windows file picker in a short-lived
 `affix.exe --browse` process: loaded in the tray process, the picker's shell libraries kept about 6 MB.
@@ -101,11 +110,11 @@ Presets (`--topology` lists them all), only when meaningful: `all`, `no_smt` (fi
 - **3D V-Cache** is claimed only when the name starts with `AMD ` and contains `X3D`, and the L3 is the largest
   one and at least 64 MB (so both dies of a dual V-Cache part qualify). Otherwise nothing is claimed.
 - Settings window: buttons *All processors*, *E cores* (hybrid), one box per L3 (its heading selects that cache
-  when there are several; cores without L3 get their own box) and two switches, *No E cores* (also LP-E) and
-  *No HT/SMT*, each shown only when the CPU has such processors.
+  when there are several; cores without L3 get their own box) and two switches, *Disable E cores* (also LP-E) and
+  *Disable HT* / *Disable SMT*, each shown only when the CPU has such processors.
 - The switches are **not stored**: a switch is on when the selection holds none of those processors, so grid
-  clicks and presets move it. Presets replace the selection. *No HT/SMT* on keeps the same cores with one thread
-  each, off adds the other threads of the selected cores (greyed when that changes nothing). *No E cores* on
+  clicks and presets move it. Presets replace the selection. *Disable HT/SMT* on keeps the same cores with one thread
+  each, off adds the other threads of the selected cores (greyed when that changes nothing). *Disable E cores* on
   removes E cores (all P cores if nothing would be left), off adds them back; the other switch is respected.
 - The sample processors in `topology.rs` tests are synthetic, except the 7800X3D.
 
@@ -163,3 +172,5 @@ Two switches in the rules page, both off by default.
     rights `schtasks /Change /TN "Affix elevated autostart" /DISABLE` and writing into the folder are denied; a
     second start of a normal Affix opens the elevated window; *Browse* and links are off; turning it off removes
     the task.
+11. Tray menu: right-click the icon; arrows, Enter, Esc, a click outside; Shift+F10 on the focused icon; also
+    with the taskbar on another edge or monitor and with other display scaling.
