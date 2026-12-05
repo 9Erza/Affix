@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/affix.png" alt="Affix" width="160">
+
 # Affix
 
 **Feather-light CPU affinity manager for Windows.**
@@ -20,8 +22,13 @@ while using almost nothing itself.
 </div>
 
 > [!NOTE]
-> **Affix is in early development.** There is no public download yet. Follow the
+> **Affix has not been released yet.** There is no public download. Follow the
 > [changelog](CHANGELOG.md) and [GitHub Releases](https://github.com/9Erza/Affix/releases).
+
+<p align="center">
+  <img src="docs/images/settings-en-dark.png" alt="Affix settings window, dark theme" width="48%">
+  <img src="docs/images/settings-en-light.png" alt="Affix settings window, light theme" width="48%">
+</p>
 
 ---
 
@@ -43,15 +50,13 @@ executable written in Rust, with no runtime, no services, no drivers and no netw
 | Target | Budget |
 | --- | --- |
 | Memory in the tray (private working set) | **≤ 5 MB** |
-| CPU in the background | **≈ 0 %** — one process snapshot every 2 s |
+| CPU in the background | **≈ 0 %** — under 1 s of CPU time per hour on a quiet system, at most 8 s while programs keep starting |
 | Executable size | **≤ 1 MB** |
 | Start-up | **< 100 ms** |
 
 These are hard limits: every release is measured against them.
 
 ## Features
-
-> Planned for **v1.0** — see [the plan](docs/PLAN.md) for the current stage.
 
 - **Per-program rules** — by file name (`cs2.exe`) or bound to an exact path, so another copy is never touched.
 - **Two modes, honestly explained**
@@ -62,9 +67,13 @@ These are hard limits: every release is measured against them.
   makes sense on your CPU.
 - **Self-healing** — if a game resets its own settings, Affix re-applies them (at most 5 times, then it backs off).
 - **One-click restore** — pause Affix or put every running program back exactly as it was.
+- **Tray icon and a small settings window** — pick a running program or an `.exe`, click processors, see what was applied.
+  Light, dark or following Windows.
+- **Autostart** — optional, off by default: with Windows, or as administrator for programs that run elevated
+  ([how that stays safe](SECURITY.md)).
 - **English and Polish** — chosen automatically from Windows, switchable, and you can
   [add your own language](docs/LOCALIZATION.md) with a single file.
-- **Portable or installed** — config in `%APPDATA%\Affix`, or next to the `.exe` in portable mode.
+- **Portable mode** — config in `%APPDATA%\Affix`, or next to the `.exe` when an `affix.portable` file lies there.
 
 Out of scope on purpose: priorities, "FPS boosters", hardware monitoring, background services, telemetry.
 

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/affix.png" alt="Affix" width="160">
+
 # Affix
 
 **Lekki jak piórko menedżer affinity CPU dla Windows.**
@@ -20,8 +22,13 @@ a sam nie zużywa prawie nic.
 </div>
 
 > [!NOTE]
-> **Affix jest na wczesnym etapie.** Nie ma jeszcze publicznej wersji do pobrania. Śledź
+> **Affix nie został jeszcze wydany.** Nie ma publicznej wersji do pobrania. Śledź
 > [historię zmian](CHANGELOG.pl.md) i [wydania na GitHubie](https://github.com/9Erza/Affix/releases).
+
+<p align="center">
+  <img src="docs/images/settings-pl-dark.png" alt="Okno ustawień Affix, ciemny motyw" width="48%">
+  <img src="docs/images/settings-pl-light.png" alt="Okno ustawień Affix, jasny motyw" width="48%">
+</p>
 
 ---
 
@@ -42,15 +49,13 @@ wykonywalny w Ruście, bez środowiska uruchomieniowego, usług, sterowników i 
 | Cel | Budżet |
 | --- | --- |
 | Pamięć w zasobniku (prywatny zestaw roboczy) | **≤ 5 MB** |
-| CPU w tle | **≈ 0%**, jeden odczyt listy procesów co 2 s |
+| CPU w tle | **≈ 0%**: poniżej 1 s czasu procesora na godzinę w spokojnym systemie, najwyżej 8 s, gdy wciąż startują programy |
 | Rozmiar pliku .exe | **≤ 1 MB** |
 | Uruchomienie | **< 100 ms** |
 
 To twarde limity: każde wydanie jest z nimi porównywane.
 
 ## Funkcje
-
-> Plan na **v1.0**, aktualny etap jest w [planie](docs/PLAN.md).
 
 - **Reguły dla programów**: po nazwie pliku (`cs2.exe`) albo z dokładną ścieżką, więc inna kopia nie zostanie ruszona.
 - **Dwa tryby, uczciwie opisane**
@@ -61,9 +66,13 @@ To twarde limity: każde wydanie jest z nimi porównywane.
   gdy ma sens na Twoim procesorze.
 - **Samonaprawa**: jeśli gra sama zmieni swoje ustawienia, Affix je przywróci (maksymalnie 5 razy, potem odpuszcza).
 - **Przywracanie jednym kliknięciem**: wstrzymaj Affix albo przywróć wszystkie programy do stanu sprzed zmian.
+- **Ikona w zasobniku i małe okno ustawień**: wybierz działający program albo plik `.exe`, kliknij procesory
+  i sprawdź, co zastosowano. Motyw jasny, ciemny albo zgodny z Windows.
+- **Autostart**: opcjonalny, domyślnie wyłączony: razem z Windows albo jako administrator dla programów
+  uruchamianych z podniesionymi uprawnieniami ([jak pozostaje bezpieczny](SECURITY.pl.md)).
 - **Angielski i polski**: wybierane automatycznie według Windows, do zmiany w ustawieniach. Możesz też
   [dodać własny język](docs/LOCALIZATION.md) jednym plikiem.
-- **Wersja przenośna lub zainstalowana**: konfiguracja w `%APPDATA%\Affix` albo obok pliku `.exe` w trybie przenośnym.
+- **Tryb przenośny**: konfiguracja w `%APPDATA%\Affix` albo obok pliku `.exe`, gdy leży tam plik `affix.portable`.
 
 Celowo poza zakresem: priorytety, „przyspieszacze FPS”, monitoring sprzętu, usługi w tle, telemetria.
 

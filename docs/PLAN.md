@@ -23,10 +23,14 @@ Exceeding the budget is a bug to fix before the next stage. Results are recorded
 - Rust stable, edition 2024, target `x86_64-pc-windows-msvc`.
 - Dependencies: `windows` (WinAPI), `serde` + `toml` (config and locales), and at build time only
   `embed-resource` (manifest, icon, version resource; `assets/`).
-- UI: plain Win32 (window, buttons, list boxes, one combo box). No WebView, no GPU, no frameworks.
+- UI: plain Win32 (window, buttons, list boxes, one combo box). No WebView, no GPU, no frameworks. Controls are
+  standard (keyboard, screen readers) but drawn by Affix: `draw` renders anti-aliased rounded shapes and line icons
+  into an off-screen bitmap (no GDI+, no image files), GDI writes the text (Segoe UI Variable where present).
+  One theme button cycles auto → light → dark; the corner button shows the link icons (off in the elevated copy).
 - Theme (owner decision 2026-12-05): `settings.theme` = `auto` (default, follows the Windows app mode), `light`
-  or `dark`. Documented calls only: own drawing (custom draw, owner draw, `WM_CTLCOLOR*`) and
-  `DWMWA_USE_IMMERSIVE_DARK_MODE` for the title bar; the Windows app mode is read from
+  or `dark`. Documented calls only: own drawing (custom draw, owner draw, `WM_CTLCOLOR*`), `DWMWA_USE_IMMERSIVE_DARK_MODE`
+  and, on Windows 11, `DWMWA_CAPTION_COLOR` / `DWMWA_TEXT_COLOR` for the title bar, `SetWindowTheme` with empty
+  names so tooltips accept colours; the Windows app mode is read from
   `HKCU\...\Themes\Personalize\AppsUseLightTheme`. No undocumented uxtheme calls, so these stay light: list
   scroll bars, the frame and scroll bar of the open language list, the tray menu and the file picker.
   High contrast uses the system colours.
@@ -42,7 +46,7 @@ affix.exe
 ```
 Modules (`src/`): `config` (TOML, atomic save), `i18n` (languages), `safety` (hard rules, pure logic),
 `topology` (CPU Sets + L3), `process` (one handle: verify → change), `watcher`, `tray`, `editor` (what the
-settings window edits, pure), `ui` (the window), `theme` (colours).
+settings window edits, pure), `ui` (the window), `theme` (colours), `draw` (shapes and icons, pure).
 
 The settings window is destroyed on close. *Browse* runs the Windows file picker in a short-lived
 `affix.exe --browse` process: loaded in the tray process, the picker's shell libraries kept about 6 MB.

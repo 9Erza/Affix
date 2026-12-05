@@ -10,6 +10,7 @@ Wszystkie istotne zmiany w Affix. Format według
 
 ### Dodano
 
+- Nowy wygląd okna ustawień: spokojniejszy układ i zaokrąglone kontrolki; jeden przycisk motywu (jak w Windows, jasny, ciemny) i przycisk w rogu z linkami do wsparcia projektu, GitHuba i erza.studio.
 - Okno ustawień: reguły dla działających programów lub wskazanego pliku `.exe`, siatka procesorów z gotowymi zestawami, statusy na żywo, wybór języka i motywu (jasny/ciemny), informacje o programie; nowa ikona.
 - Szkielet projektu: crate w Ruście, zasady bezpieczeństwa, format konfiguracji, testy czystej logiki.
 - Angielski i polski od pierwszego dnia: wbudowane `locales/*.toml`, pliki języków użytkownika, automatyczny wybór języka.
