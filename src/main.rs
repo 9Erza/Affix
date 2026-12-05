@@ -50,7 +50,8 @@ fn main() {
         let argument = |n: usize| args.get(n).map(String::as_str);
         // The administrator copy and its helpers (SECURITY.md 8). Decided by
         // the first argument alone, before any file is touched.
-        if argument(0).is_some_and(|a| a.starts_with("--elevated")) {
+        // Not for the file picker: other programs' shell extensions load there.
+        if argument(0) != Some("--browse") {
             system_libraries_only();
         }
         match argument(0) {
@@ -112,7 +113,7 @@ fn system_libraries_only() {
     };
     // SAFETY: no pointers.
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_err() {
-        // Fail closed: no elevated work with an open search path.
+        // Fail closed: nothing runs with an open search path.
         std::process::exit(1);
     }
 }
