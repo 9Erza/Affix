@@ -8,6 +8,12 @@ All notable changes to Affix are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-05
+
+### Changed
+
+- The download is one file, `Affix.exe`, instead of a ZIP; the licenses are inside it (`--licenses`).
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Added

@@ -8,6 +8,12 @@ Wszystkie istotne zmiany w Affix. Format według
 
 ## [Nieopublikowane]
 
+## [0.1.0-beta.2] - 2026-12-05
+
+### Zmienione
+
+- Do pobrania jest jeden plik `Affix.exe` zamiast archiwum ZIP; licencje są w środku (`--licenses`).
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Dodano

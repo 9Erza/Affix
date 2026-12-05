@@ -15,7 +15,7 @@ while using almost nothing itself.
 ![Rust](https://img.shields.io/badge/Rust-stable-B7410E?style=flat-square)
 [![CI](https://github.com/9Erza/Affix/actions/workflows/ci.yml/badge.svg)](https://github.com/9Erza/Affix/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0-2EA44F?style=flat-square)](NOTICE.md)
-![Version](https://img.shields.io/badge/version-0.1.0--beta.1-EAB45D?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.1.0--beta.2-EAB45D?style=flat-square)
 
 [Download](#download) · [Features](#features) · [Safety](#safety-and-anti-cheat) · [Build](#build-from-source) · [Support the project](https://buymeacoffee.com/9erza)
 
@@ -107,19 +107,20 @@ No tool can guarantee that every anti-cheat accepts this. Full details: [SECURIT
 
 ## Download
 
-Get the portable `.zip` and `SHA256SUMS.txt` of the beta from
-[GitHub Releases](https://github.com/9Erza/Affix/releases/tag/v0.1.0-beta.1). Unpack it and run `affix.exe`.
-The file is not code-signed, so Windows SmartScreen may warn. Requirements: **Windows 10 or 11, 64-bit**.
+Download **`Affix.exe`** from [GitHub Releases](https://github.com/9Erza/Affix/releases/latest) and run it. That is the whole
+program: one file, nothing to install or unpack. Its icon appears in the tray next to the clock.
+The file is not code-signed, so Windows SmartScreen may warn. The release text lists its SHA-256, and
+`.\Affix.exe --licenses | Out-File licenses.txt` shows the licenses. Requirements: **Windows 10 or 11, 64-bit**.
 
 ## Help test processors
 
 Affix has been tried on one processor only (AMD Ryzen 7 7800X3D), where the author also used it with
 Counter-Strike 2. If you run it on another one, especially an Intel
 processor with P and E cores or an AMD processor with two CCDs, please send its layout, also when everything works.
-In PowerShell, in the folder with `affix.exe`:
+In PowerShell, in the folder with `Affix.exe`:
 
 ```powershell
-.\affix.exe --topology | Out-File cpu.txt -Encoding utf8
+.\Affix.exe --topology | Out-File cpu.txt -Encoding utf8
 notepad cpu.txt
 ```
 

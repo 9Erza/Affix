@@ -27,7 +27,7 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Build portable package
+      - name: Build Affix.exe
         shell: pwsh
         run: ./tools/Build-Portable.ps1
 
@@ -40,7 +40,8 @@ jobs:
           $version = (Get-Content version.txt -Raw).Trim()
           # The release page carries both languages, English first.
           $notes = (Get-Content "docs/release-notes/$version.md", "docs/release-notes/$version.pl.md" -Raw -Encoding utf8) -join "`n---`n`n"
+          $hash = (Get-FileHash dist/Affix.exe -Algorithm SHA256).Hash.ToLower()
+          $notes += "`n---`n`nSHA-256 ``Affix.exe``: ``$hash```n"
           Set-Content dist/release-notes.md $notes -Encoding utf8
           $flags = @("--draft", "--title", "Affix $version", "--notes-file", "dist/release-notes.md")
-          if ($version -match '-') { $flags += "--prerelease" }
-          gh release create $env:TAG "dist/Affix-$version-win-x64.zip" "dist/SHA256SUMS.txt" @flags
+          gh release create $env:TAG "dist/Affix.exe" @flags

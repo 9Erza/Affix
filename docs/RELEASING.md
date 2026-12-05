@@ -41,8 +41,8 @@ git tag -a v0.2.0 -m "Affix 0.2.0"
 git push origin main v0.2.0
 ```
 
-The **Release** workflow builds `Affix-0.2.0-win-x64.zip` and `SHA256SUMS.txt` and creates a **draft** release
-whose text is the English notes followed by the Polish ones.
+The **Release** workflow builds one file, `Affix.exe`, and creates a **draft** release whose text is the English
+notes, the Polish ones and the SHA-256 of the file.
 Open it on GitHub, read it once more and press *Publish*.
 
 A local test package without publishing: `powershell -ExecutionPolicy Bypass -File tools\Build-Portable.ps1`.

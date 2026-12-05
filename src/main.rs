@@ -83,6 +83,9 @@ fn main() {
             }
             _ => {}
         }
+        if has("--licenses") {
+            std::process::exit(print_licenses());
+        }
         if has("--topology") {
             std::process::exit(print_topology());
         }
@@ -128,6 +131,23 @@ fn system_libraries_only() {
         // Fail closed: nothing runs with an open search path.
         std::process::exit(1);
     }
+}
+
+/// `affix --licenses`: the single `.exe` carries its own license texts.
+#[cfg(windows)]
+fn print_licenses() -> i32 {
+    use std::io::Write as _;
+
+    attach_parent_console();
+    let text = [
+        include_str!("../NOTICE.md"),
+        include_str!("../LICENSE"),
+        include_str!("../assets/third-party.txt"),
+    ]
+    .join("\n");
+    // A closed pipe is not worth a panic.
+    let _ = std::io::stdout().write_all(text.as_bytes());
+    0
 }
 
 /// `affix --topology`. Returns the exit code.

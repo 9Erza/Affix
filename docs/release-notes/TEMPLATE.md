@@ -1,7 +1,7 @@
 # Affix {version}
 <!-- Template for release notes. Polish twin: TEMPLATE.pl.md. Created per version by tools/Set-Version.ps1. -->
 
-**Release date: {date}** · Windows 10/11 x64 · Portable: `Affix-{version}-win-x64.zip`
+**Release date: {date}** · Windows 10/11 x64 · One file: `Affix.exe`
 
 [**English**](https://github.com/9Erza/Affix/blob/v{version}/docs/release-notes/{version}.md) · [Polski](https://github.com/9Erza/Affix/blob/v{version}/docs/release-notes/{version}.pl.md)
 
@@ -13,9 +13,9 @@
 
 ## Install or update
 
-1. Download `Affix-{version}-win-x64.zip` from **Assets** below (not the source-code ZIP).
-2. Check the file against `SHA256SUMS.txt`: `Get-FileHash Affix-{version}-win-x64.zip`.
-3. Close Affix if it is running, unpack the archive and run `affix.exe`. Your settings in `%APPDATA%\Affix` are kept.
+1. Download `Affix.exe` from **Assets** below (the "Source code" archives are only the source).
+2. Optionally check it: `Get-FileHash Affix.exe` (the right value is at the bottom of this page).
+3. Close Affix if it is running and run the new `Affix.exe`. Your settings in `%APPDATA%\Affix` are kept.
 
 ## Known limitations
 
