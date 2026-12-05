@@ -32,15 +32,19 @@ pub fn is_elevated_exe(exe: &str, program_files: &str) -> bool {
         )
 }
 
+/// Longer names or paths would push the rest of the confirmation out of sight.
+const MAX_SHOWN: usize = 512;
+
 /// Characters that could disguise what the confirmation dialog shows.
 pub fn disguised(rules: &[Rule]) -> bool {
     let bad = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
     };
+    let hides = |text: &str| text.chars().count() > MAX_SHOWN || text.chars().any(bad);
     rules
         .iter()
-        .any(|r| r.exe.chars().any(bad) || r.path.as_deref().is_some_and(|p| p.chars().any(bad)))
+        .any(|r| hides(&r.exe) || r.path.as_deref().is_some_and(hides))
 }
 
 fn xml(text: &str) -> String {
@@ -262,16 +266,32 @@ mod win {
         Ok(PathBuf::from(elevated_folder(&files)))
     }
 
-    /// Runs in the elevated helper: copies this `.exe`, writes the confirmed
-    /// config and registers the task. Nothing is read from a user folder here.
-    pub fn install(user: &str, config: &str) -> Result<(), String> {
+    /// The contents of a file, which stays unwritable and cannot be renamed or
+    /// deleted while the returned handle lives.
+    pub fn pinned(file: &Path) -> std::io::Result<(std::fs::File, Vec<u8>)> {
+        use std::io::Read as _;
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        const FILE_SHARE_READ: u32 = 1;
+        let mut handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(file)?;
+        let mut bytes = Vec::new();
+        handle.read_to_end(&mut bytes)?;
+        Ok((handle, bytes))
+    }
+
+    /// Runs in the elevated helper: writes `image` (this `.exe`, read before the
+    /// confirmation) and the confirmed config, then registers the task.
+    /// Nothing is read from a user folder here.
+    pub fn install(user: &str, config: &str, image: &[u8]) -> Result<(), String> {
         let folder = admin_folder()?;
         let io = |e: std::io::Error| e.to_string();
         std::fs::create_dir_all(&folder).map_err(io)?;
-        let own = std::env::current_exe().map_err(io)?;
         let target = folder.join("affix.exe");
         if !current_exe().is_some_and(|e| same(&e, &target.to_string_lossy())) {
-            std::fs::copy(own, &target).map_err(io)?;
+            std::fs::write(&target, image).map_err(io)?;
         }
         std::fs::write(folder.join("config.toml"), config).map_err(io)?;
         // In the administrator folder, so nobody can swap it before the import.
@@ -377,6 +397,23 @@ mod tests {
         assert_eq!(run_value(r"D:\a b\affix.exe"), r#""D:\a b\affix.exe""#);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_pinned_file_cannot_be_swapped() {
+        let folder = std::env::temp_dir().join(format!("affix-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("affix.exe");
+        std::fs::write(&file, b"first").unwrap();
+        let (handle, bytes) = pinned(&file).unwrap();
+        assert_eq!(bytes, b"first");
+        assert!(std::fs::rename(&file, folder.join("old.exe")).is_err());
+        assert!(std::fs::write(&file, b"other").is_err());
+        assert!(std::fs::remove_file(&file).is_err());
+        assert!(std::fs::rename(&folder, folder.with_extension("moved")).is_err());
+        drop(handle);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn disguising_characters_are_found() {
         let rule = |exe: &str, path: Option<&str>| Rule {
@@ -388,6 +425,7 @@ mod tests {
         };
         assert!(!disguised(&[rule("gra ą.exe", Some(r"D:\gry\gra ą.exe"))]));
         assert!(disguised(&[rule("a\nb.exe", None)]));
+        assert!(disguised(&[rule(&" ".repeat(513), None)]));
         assert!(disguised(&[rule("a.exe", Some("D:\\\u{202e}a.exe"))]));
     }
 }

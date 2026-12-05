@@ -49,7 +49,6 @@ fn lines(i18n: &I18n, config: &Config) -> String {
     let rules: Vec<String> = config
         .rules
         .iter()
-        .filter(|r| r.enabled)
         .map(|r| {
             let mode = match r.mode {
                 Mode::Affinity => "mode.affinity",
@@ -57,7 +56,13 @@ fn lines(i18n: &I18n, config: &Config) -> String {
             };
             let program = r.path.as_deref().unwrap_or(&r.exe);
             let cpus = topology::ranges(&r.cpus);
-            format!("• {program}: {}, LP {cpus}", i18n.t(mode))
+            // Disabled rules are copied too, so they are listed too.
+            let off = if r.enabled {
+                String::new()
+            } else {
+                format!(" ({})", i18n.t("admin.rule_off"))
+            };
+            format!("• {program}: {}, LP {cpus}{off}", i18n.t(mode))
         })
         .collect();
     if rules.is_empty() {
@@ -69,6 +74,9 @@ fn lines(i18n: &I18n, config: &Config) -> String {
 
 pub fn install(user: Option<&str>, source: Option<&str>) -> i32 {
     let system = app::language("auto").0;
+    // Before any question: this `.exe` can be renamed and another put in its
+    // place while the user reads (SECURITY.md 8). Held until the copy is made.
+    let own = std::env::current_exe().and_then(|exe| autostart::pinned(&exe));
     let (Some(user), Some(source)) = (user, source) else {
         return FAILED;
     };
@@ -76,6 +84,10 @@ pub fn install(user: Option<&str>, source: Option<&str>) -> i32 {
         message(&system, system.t("admin.wrong_user"), MB_OK | MB_ICONERROR);
         return FAILED;
     }
+    let (_pin, image) = match own {
+        Ok(own) => own,
+        Err(e) => return failed(&system, &e.to_string()),
+    };
     // Read once: what is confirmed is exactly what is written.
     let config = match std::fs::read_to_string(Path::new(source)) {
         Ok(text) => match Config::parse(&text) {
@@ -99,7 +111,7 @@ pub fn install(user: Option<&str>, source: Option<&str>) -> i32 {
         Ok(text) => text,
         Err(e) => return failed(&i18n, &e.to_string()),
     };
-    match autostart::install(user, &text) {
+    match autostart::install(user, &text, &image) {
         Ok(()) => DONE,
         Err(detail) => failed(&i18n, &detail),
     }
@@ -109,5 +121,21 @@ pub fn remove() -> i32 {
     match autostart::remove() {
         Ok(()) => DONE,
         Err(detail) => failed(&app::language("auto").0, &detail),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_copied_rule_is_listed() {
+        let text = "[[rule]]\nexe = \"a.exe\"\nmode = \"affinity\"\ncpus = [0]\nenabled = false\n";
+        let config = Config::parse(text).unwrap();
+        let (mut i18n, _) = I18n::load(&[]);
+        i18n.select("en", "");
+        let mode = i18n.t("mode.affinity");
+        let wanted = format!("• a.exe: {mode}, LP 0 (off)");
+        assert_eq!(lines(&i18n, &config), wanted);
     }
 }

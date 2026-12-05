@@ -81,6 +81,10 @@ rights can replace. Otherwise any program of the user could gain administrator r
   screen are turned off. `affix.exe --elevated` refuses to start from any other folder.
 - The only message it accepts from programs without administrator rights is "show the settings window".
 - The task is not available when the confirmation is given with a different account than yours.
+- `affix.exe` loads libraries from the Windows system folder, not from its own, so a file planted next to the
+  copy you run (e.g. in *Downloads*) is not run with administrator rights.
+- The copy is made from the running `affix.exe` as it was read before your confirmation; while the question is
+  open the file cannot be renamed or replaced. Rules that are switched off are listed too.
 - Limit: enabling trusts the `affix.exe` you are running at that moment, like running any installer. Enable it
   only with a copy you trust. An update of Affix does not update the administrator copy: turn the switch off and
   on again.

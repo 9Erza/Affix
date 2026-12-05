@@ -85,6 +85,10 @@ prawa administratora.
   i linki na ekranie O programie. `affix.exe --elevated` nie uruchomi się z żadnego innego folderu.
 - Od programów bez praw administratora przyjmuje tylko jeden komunikat: „pokaż okno ustawień”.
 - Zadania nie da się utworzyć, gdy potwierdzasz kontem innym niż własne.
+- `affix.exe` wczytuje biblioteki z folderu systemowego Windows, a nie ze swojego, więc plik podrzucony obok
+  uruchamianej kopii (np. w *Pobranych*) nie zostanie wykonany z prawami administratora.
+- Kopia powstaje z działającego `affix.exe` odczytanego przed Twoim potwierdzeniem; dopóki pytanie jest otwarte,
+  tego pliku nie da się przemianować ani podmienić. Reguły wyłączone także są wymienione.
 - Ograniczenie: włączając, ufasz temu `affix.exe`, który właśnie działa, tak jak przy każdym instalatorze. Włączaj
   tylko z kopii, której ufasz. Aktualizacja Affix nie aktualizuje kopii administratora: wyłącz i włącz
   przełącznik ponownie.
