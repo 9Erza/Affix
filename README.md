@@ -63,8 +63,8 @@ These are hard limits: every release is measured against them.
 - **Two modes, honestly explained**
   - **CPU Sets** (default) — a scheduling preference; Windows can still adapt under load.
   - **Affinity** — a hard limit; the program runs *only* on the selected cores.
-- **Adapts to your CPU** — per-rule switches *No E cores* and *No HT/SMT*, a box for every L3 cache (CCD) that
-  selects its cores with one click, 3D V-Cache and LP-E cores labelled when they can be told apart. You only see
+- **Adapts to your CPU** — per-rule switches *Disable E cores* and *Disable HT* (Intel) or *Disable SMT* (AMD) that
+  affect only that program, a box for every L3 cache (CCD) that selects its cores with one click, 3D V-Cache and LP-E cores labelled when they can be told apart. You only see
   what your processor has. [Send us your layout](#help-test-processors).
 - **Self-healing** — if a game resets its own settings, Affix re-applies them (at most 5 times, then it backs off).
 - **One-click restore** — pause Affix or put every running program back exactly as it was.

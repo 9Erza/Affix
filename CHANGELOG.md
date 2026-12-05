@@ -12,9 +12,9 @@ All notable changes to Affix are documented here. The format follows
 
 - Per-program rules, by file name or bound to one exact path, applied to running and newly started programs as CPU Sets or affinity. Protected and Windows programs are never changed.
 - A setting that a program changes is re-applied, at most five times per instance.
-- Tray icon with *Pause*, *Restore all* (puts running programs back to their original settings) and *Quit*; only one instance runs at a time.
+- Tray icon with *Pause*, *Restore all* (puts running programs back to their original settings) and *Quit*, in a menu styled like the settings window, light or dark; only one instance runs at a time.
 - Settings window: rules for running programs or a chosen `.exe`, live statuses, light, dark or Windows theme, and an About screen with links.
-- Processor selection adapts to the CPU: combinable *No E cores* and *No HT/SMT* switches per rule, a box per L3 cache with 3D V-Cache marked, and LP-E cores labelled.
+- Processor selection adapts to the CPU: combinable *Disable E cores* and *Disable HT* (Intel) or *Disable SMT* (AMD) switches per rule, for that program only, a box per L3 cache with 3D V-Cache marked, and LP-E cores labelled.
 - English and Polish, chosen from Windows or by hand; more languages can be added with a user locale file.
 - *Start with Windows* and *Autostart as administrator* (a separate copy in `Program Files` with its own rules), both off by default.
 - Portable mode: with an empty `affix.portable` file next to `affix.exe`, the configuration and user language files stay in that folder.

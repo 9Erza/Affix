@@ -63,8 +63,8 @@ To twarde limity: każde wydanie jest z nimi porównywane.
 - **Dwa tryby, uczciwie opisane**
   - **CPU Sets** (domyślny): preferencja harmonogramu, Windows nadal może się dostosować pod obciążeniem.
   - **Affinity**: twardy limit, program działa *tylko* na wybranych rdzeniach.
-- **Dopasowanie do procesora**: przełączniki *Bez rdzeni E* i *Bez HT/SMT* w każdej regule, ramka dla każdej
-  pamięci L3 (CCD), która jednym kliknięciem wybiera jej rdzenie, oraz oznaczenia 3D V-Cache i rdzeni LP-E, gdy da
+- **Dopasowanie do procesora**: przełączniki *Wyłącz rdzenie E* i *Wyłącz HT* (Intel) albo *Wyłącz SMT* (AMD)
+  w każdej regule, działające tylko na ten program, ramka dla każdej pamięci L3 (CCD), która jednym kliknięciem wybiera jej rdzenie, oraz oznaczenia 3D V-Cache i rdzeni LP-E, gdy da
   się je rozpoznać. Widzisz tylko to, co ma Twój procesor. [Przyślij nam jego układ](#pomóż-sprawdzić-procesory).
 - **Samonaprawa**: jeśli gra sama zmieni swoje ustawienia, Affix je przywróci (maksymalnie 5 razy, potem odpuszcza).
 - **Przywracanie jednym kliknięciem**: wstrzymaj Affix albo przywróć wszystkie programy do stanu sprzed zmian.

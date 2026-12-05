@@ -12,9 +12,9 @@ Wszystkie istotne zmiany w Affix. Format według
 
 - Reguły dla programów, po nazwie pliku albo przypięte do jednej ścieżki, stosowane do działających i nowo uruchamianych programów jako CPU Sets lub affinity. Programy chronione i systemowe nigdy nie są zmieniane.
 - Ustawienie zmienione przez program jest przywracane, najwyżej pięć razy dla każdego uruchomienia.
-- Ikona w zasobniku z poleceniami *Wstrzymaj*, *Przywróć wszystko* (pierwotne ustawienia działających programów) i *Zamknij*; działa tylko jedna kopia programu.
+- Ikona w zasobniku z poleceniami *Wstrzymaj*, *Przywróć wszystko* (pierwotne ustawienia działających programów) i *Zamknij*, w menu o wyglądzie okna ustawień, jasnym albo ciemnym; działa tylko jedna kopia programu.
 - Okno ustawień: reguły dla działających programów lub wskazanego pliku `.exe`, statusy na żywo, motyw jasny, ciemny albo zgodny z Windows oraz ekran „O programie” z linkami.
-- Wybór procesorów dopasowany do CPU: łączone przełączniki *Bez rdzeni E* i *Bez HT/SMT* w każdej regule, ramka dla każdej pamięci L3 z oznaczeniem 3D V-Cache i opisane rdzenie LP-E.
+- Wybór procesorów dopasowany do CPU: łączone przełączniki *Wyłącz rdzenie E* i *Wyłącz HT* (Intel) albo *Wyłącz SMT* (AMD) w każdej regule, tylko dla tego programu, ramka dla każdej pamięci L3 z oznaczeniem 3D V-Cache i opisane rdzenie LP-E.
 - Polski i angielski, wybierane według Windows albo ręcznie; kolejny język można dodać własnym plikiem.
 - *Uruchamiaj z Windows* i *Autostart jako administrator* (osobna kopia w `Program Files` z własnymi regułami), oba domyślnie wyłączone.
 - Tryb przenośny: gdy obok `affix.exe` leży pusty plik `affix.portable`, konfiguracja i własne pliki językowe zostają w tym folderze.
