@@ -602,37 +602,41 @@ impl Tray {
     }
 }
 
+/// Something happened to the tray icon.
+fn icon_event(tray: &Tray, window: HWND, w: WPARAM, l: LPARAM) {
+    // Version 4: the event is in LOWORD(lParam), the point in wParam.
+    match (l.0 as u32) & 0xFFFF {
+        WM_CONTEXTMENU => {
+            let point = POINT {
+                x: i32::from(w.0 as u16 as i16),
+                y: i32::from((w.0 >> 16) as u16 as i16),
+            };
+            tray.menu(window, point);
+        }
+        WM_LBUTTONDBLCLK | NIN_KEYSELECT => tray.settings(window),
+        _ => {}
+    }
+}
+
+/// What the settings window asks: pause or resume first when `toggle`. The
+/// answer: 0 not watching, 1 watching, 2 paused.
+fn pause_state(tray: &Tray, window: HWND, toggle: bool) -> isize {
+    if toggle {
+        tray.command(window, CMD_PAUSE);
+    }
+    match (tray.watching.get(), tray.paused.get()) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    }
+}
+
 /// Handles one message; None = not ours.
 fn handle(tray: &Tray, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     match message {
-        WM_TRAY => {
-            // Version 4: the event is in LOWORD(lParam), the point in wParam.
-            match (l.0 as u32) & 0xFFFF {
-                WM_CONTEXTMENU => {
-                    let point = POINT {
-                        x: i32::from(w.0 as u16 as i16),
-                        y: i32::from((w.0 >> 16) as u16 as i16),
-                    };
-                    tray.menu(window, point);
-                }
-                WM_LBUTTONDBLCLK | NIN_KEYSELECT => tray.settings(window),
-                _ => {}
-            }
-        }
+        WM_TRAY => icon_event(tray, window, w, l),
         // The tooltip comes back; a menu opened again meanwhile keeps it off.
-        // From the settings window: w 1 = pause or resume first. The answer:
-        // 0 not watching, 1 watching, 2 paused.
-        WM_PAUSE => {
-            if w.0 == 1 {
-                tray.command(window, CMD_PAUSE);
-            }
-            let state = match (tray.watching.get(), tray.paused.get()) {
-                (false, _) => 0,
-                (true, false) => 1,
-                (true, true) => 2,
-            };
-            return Some(LRESULT(state));
-        }
+        WM_PAUSE => return Some(LRESULT(pause_state(tray, window, w.0 == 1))),
         WM_MENU if w.0 == menu::CLOSED => tray.refresh_icon(window),
         WM_MENU => tray.chosen(window, w.0),
         WM_RELOAD => {

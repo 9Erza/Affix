@@ -149,22 +149,8 @@ fn click(s: &mut State, window: HWND, id: u16) -> Then {
         ID_MATCH_NAME | ID_MATCH_PATH => edit(s, |_, item| {
             item.bind_path(id == ID_MATCH_PATH);
         }),
-        ID_AUTOSTART => {
-            toggle_autostart(s, checked());
-            Then::Rebuild
-        }
-        ID_AUTOSTART_ADMIN => {
-            toggle_admin(s, checked());
-            Then::Rebuild
-        }
-        ID_AUTO_UPDATE => {
-            s.saved.settings.check_updates = checked();
-            save_settings(s);
-            Then::Rebuild
-        }
-        ID_CHECK_UPDATE => {
-            update::check(None);
-            s.update = update::status();
+        ID_AUTOSTART | ID_AUTOSTART_ADMIN | ID_AUTO_UPDATE | ID_CHECK_UPDATE => {
+            setting(s, id, checked());
             Then::Rebuild
         }
         id if (ID_THEME + 1..=ID_THEME + panes::THEMES.len() as u16).contains(&id) => {
@@ -178,6 +164,22 @@ fn click(s: &mut State, window: HWND, id: u16) -> Then {
             Then::Nothing
         }
         id => processors(s, id, checked()),
+    }
+}
+
+/// The switches and the button of the Settings and About panes.
+fn setting(s: &mut State, id: u16, on: bool) {
+    match id {
+        ID_AUTOSTART => toggle_autostart(s, on),
+        ID_AUTOSTART_ADMIN => toggle_admin(s, on),
+        ID_AUTO_UPDATE => {
+            s.saved.settings.check_updates = on;
+            save_settings(s);
+        }
+        _ => {
+            update::check(None);
+            s.update = update::status();
+        }
     }
 }
 
@@ -196,18 +198,20 @@ fn processors(s: &mut State, id: u16, checked: bool) -> Then {
             }
         }
         id if (ID_LP..ID_LP + 64).contains(&id) => item.toggle(u32::from(id - ID_LP)),
-        id if (ID_CORE..ID_CORE + 64).contains(&id) => {
-            let number = usize::from(id - ID_CORE);
-            if let Some(core) = editor::grid(topology)
-                .into_iter()
-                .flat_map(|g| g.cores)
-                .find(|c| c.number == number)
-            {
-                editor::toggle_core(&mut item.rule.cpus, &core.lps);
-            }
-        }
+        id if (ID_CORE..ID_CORE + 64).contains(&id) => toggle_core(topology, item, id - ID_CORE),
         _ => {}
     })
+}
+
+/// All threads of one core.
+fn toggle_core(topology: &crate::topology::Topology, item: &mut editor::Item, number: u16) {
+    let core = editor::grid(topology)
+        .into_iter()
+        .flat_map(|g| g.cores)
+        .find(|c| c.number == usize::from(number));
+    if let Some(core) = core {
+        editor::toggle_core(&mut item.rule.cpus, &core.lps);
+    }
 }
 
 /// Changes the selected rule and shows it, if there was anything to change.
@@ -627,29 +631,46 @@ fn autostart_error(s: &State, detail: &str) -> (String, bool) {
 fn toggle_admin(s: &mut State, on: bool) {
     // The administrator copy is already elevated and removes itself directly.
     if app::mode().elevated() {
-        s.message = Some(match autostart::remove() {
-            Ok(()) => {
-                s.admin = false;
-                (s.i18n.t("ui.admin_off").to_owned(), false)
-            }
-            Err(detail) => autostart_error(s, &detail),
-        });
+        remove_admin(s);
         return;
     }
-    let parameters = if on {
-        let user = autostart::user_name();
-        let config = app::config_file().and_then(|f| f.into_os_string().into_string().ok());
-        // Windows paths and account names cannot hold a quote.
-        let (Some(user), Some(config)) = (user, config) else {
-            s.message = Some(autostart_error(s, "GetUserNameExW"));
-            return;
-        };
-        format!("--elevated-install \"{user}\" \"{config}\"")
-    } else {
-        "--elevated-remove".into()
+    match helper_parameters(on).and_then(|p| start_helper(s.window, p, on)) {
+        Ok(()) => {
+            s.waiting = true;
+            s.message = Some((s.i18n.t("ui.admin_waiting").to_owned(), false));
+        }
+        Err(detail) => s.message = Some(autostart_error(s, &detail)),
+    }
+}
+
+fn remove_admin(s: &mut State) {
+    s.message = Some(match autostart::remove() {
+        Ok(()) => {
+            s.admin = false;
+            (s.i18n.t("ui.admin_off").to_owned(), false)
+        }
+        Err(detail) => autostart_error(s, &detail),
+    });
+}
+
+/// The command line of the helper; Err = what Windows did not tell.
+fn helper_parameters(on: bool) -> Result<String, String> {
+    if !on {
+        return Ok("--elevated-remove".into());
+    }
+    let user = autostart::user_name();
+    let config = app::config_file().and_then(|f| f.into_os_string().into_string().ok());
+    // Windows paths and account names cannot hold a quote.
+    let (Some(user), Some(config)) = (user, config) else {
+        return Err("GetUserNameExW".into());
     };
-    let raw = s.window.0 as isize;
-    let started = std::thread::Builder::new()
+    Ok(format!("--elevated-install \"{user}\" \"{config}\""))
+}
+
+/// Waits for the helper on its own thread; the window gets `WM_AUTOSTART`.
+fn start_helper(window: HWND, parameters: String, on: bool) -> Result<(), String> {
+    let raw = window.0 as isize;
+    std::thread::Builder::new()
         .name("autostart".into())
         .spawn(move || {
             let result = match autostart::run_elevated(raw, &parameters) {
@@ -667,14 +688,9 @@ fn toggle_admin(s: &mut State, on: bool) {
                     LPARAM(0),
                 )
             };
-        });
-    match started {
-        Ok(_) => {
-            s.waiting = true;
-            s.message = Some((s.i18n.t("ui.admin_waiting").to_owned(), false));
-        }
-        Err(e) => s.message = Some(autostart_error(s, &e.to_string())),
-    }
+        })
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 pub(super) fn autostart_finished(s: &mut State, result: usize) {
@@ -700,27 +716,37 @@ fn held(key: u16) -> bool {
 
 /// Shortcuts beyond what dialog navigation gives. True = the key is used up.
 pub(super) fn shortcut(window: HWND, focused: u16, key: u16) -> bool {
-    let cell = (ID_LP..ID_LP + 64).contains(&focused);
-    let id = if key == u16::from(b'S') && held(VK_CONTROL.0) {
-        ID_SAVE
-    } else if key == VK_DELETE.0 && focused == ID_RULES {
-        ID_REMOVE
-    } else if key == VK_SPACE.0 && held(VK_SHIFT.0) && cell {
-        let lp = u32::from(focused - ID_LP);
-        let core = with_state(|s| {
-            editor::grid(&s.topology)
-                .into_iter()
-                .flat_map(|g| g.cores)
-                .find(|c| c.lps.contains(&lp))
-                .map(|c| c.number as u16)
-        });
-        match core.flatten() {
-            Some(core) => ID_CORE + core,
-            None => return false,
-        }
-    } else {
+    let Some(id) = shortcut_target(focused, key) else {
         return false;
     };
     command(window, id, BN_CLICKED);
     true
+}
+
+/// The control a shortcut stands for.
+fn shortcut_target(focused: u16, key: u16) -> Option<u16> {
+    let save = key == u16::from(b'S') && held(VK_CONTROL.0);
+    let remove = key == VK_DELETE.0 && focused == ID_RULES;
+    let whole = key == VK_SPACE.0 && held(VK_SHIFT.0);
+    if save {
+        Some(ID_SAVE)
+    } else if remove {
+        Some(ID_REMOVE)
+    } else if whole && (ID_LP..ID_LP + 64).contains(&focused) {
+        core_of(u32::from(focused - ID_LP))
+    } else {
+        None
+    }
+}
+
+/// The core button of the thread `lp`.
+fn core_of(lp: u32) -> Option<u16> {
+    let core = with_state(|s| {
+        editor::grid(&s.topology)
+            .into_iter()
+            .flat_map(|g| g.cores)
+            .find(|c| c.lps.contains(&lp))
+            .map(|c| c.number as u16)
+    });
+    core.flatten().map(|n| ID_CORE + n)
 }
