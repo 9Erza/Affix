@@ -8,6 +8,8 @@ Wszystkie istotne zmiany w Affix. Format według
 
 ## [Nieopublikowane]
 
+## [0.2.0-beta.1] - 2026-12-14
+
 ### Dodano
 
 - Lista reguł z ikonami programów, małą mapą procesorów każdej reguły i tym, co reguła robi w tej chwili.
@@ -19,6 +21,11 @@ Wszystkie istotne zmiany w Affix. Format według
 
 - Nowe, zwarte okno z dwoma panelami w ciepłych kolorach; Ustawienia i O programie to panele tego samego okna.
 - Nowa ikona programu; ikona w zasobniku pokazuje teraz kształtem, czy Affix czuwa, jest wstrzymany, czy ma problem.
+
+### Naprawiono
+
+- Ciemny motyw: paski przewijania list też są ciemne.
+- Wysoki kontrast: nieaktywne kontrolki i nieużywane procesory da się odróżnić.
 
 ## [0.1.0-beta.2] - 2026-12-05
 
