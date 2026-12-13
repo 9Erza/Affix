@@ -33,6 +33,15 @@ pub fn place(anchor: (i32, i32), size: (i32, i32), work: Bounds, gap: i32) -> (i
     )
 }
 
+/// Top left corner of a list of `size` dropped under `anchor`, kept inside the
+/// work area.
+pub fn below(anchor: (i32, i32), size: (i32, i32), work: Bounds, gap: i32) -> (i32, i32) {
+    (
+        anchor.0.min(work.right - size.0 - gap).max(work.left + gap),
+        anchor.1.min(work.bottom - size.1 - gap).max(work.top + gap),
+    )
+}
+
 /// The next item that can be chosen, going round; the first (or last) one when
 /// none is highlighted. None when nothing can be chosen.
 pub fn step(enabled: &[bool], current: Option<usize>, forward: bool) -> Option<usize> {
@@ -57,6 +66,18 @@ pub fn step(enabled: &[bool], current: Option<usize>, forward: bool) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_list_stays_on_screen() {
+        let work = Bounds {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        };
+        assert_eq!(below((100, 100), (200, 100), work, 8), (100, 100));
+        assert_eq!(below((790, 590), (200, 100), work, 8), (592, 492));
+    }
 
     fn work(left: i32, top: i32, right: i32, bottom: i32) -> Bounds {
         Bounds {

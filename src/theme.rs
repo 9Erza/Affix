@@ -8,39 +8,47 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    COLOR_3DFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
-    COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
+    COLOR_3DFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, PCWSTR, w};
 
+/// The A2 colours: warm erza.studio tones, one apricot accent.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
     /// High contrast: system colours, every box outlined.
     pub contrast: bool,
-    pub window: COLORREF,
-    /// Sidebar, cards, fields.
+    /// The editor.
+    pub bg: COLORREF,
+    /// The rules pane and the caption.
+    pub side: COLORREF,
+    /// Cards, fields, processor cells.
     pub surface: COLORREF,
-    /// Buttons and processor cells.
-    pub control: COLORREF,
-    pub hover: COLORREF,
-    pub pressed: COLORREF,
-    /// The chosen row or segment.
-    pub selected: COLORREF,
-    pub on_selected: COLORREF,
-    pub border: COLORREF,
+    /// Hover, the active segment.
+    pub raised: COLORREF,
+    /// Separators.
+    pub line: COLORREF,
+    /// Outlines of controls.
+    pub strong: COLORREF,
     pub text: COLORREF,
     pub dim: COLORREF,
+    /// Core names.
+    pub faint: COLORREF,
     pub accent: COLORREF,
     pub accent_hover: COLORREF,
     pub on_accent: COLORREF,
-    pub warning: COLORREF,
-    pub error: COLORREF,
+    /// Behind a chip that is on.
+    pub soft: COLORREF,
+    pub success: COLORREF,
+    pub warn: COLORREF,
+    pub warn_soft: COLORREF,
+    pub danger: COLORREF,
 }
 
 const fn rgb(hex: u32) -> COLORREF {
@@ -51,41 +59,45 @@ const fn rgb(hex: u32) -> COLORREF {
 const LIGHT: Palette = Palette {
     dark: false,
     contrast: false,
-    window: rgb(0xF5F6F8),
+    bg: rgb(0xFBF9F6),
+    side: rgb(0xF1ECE5),
     surface: rgb(0xFFFFFF),
-    control: rgb(0xE9EBEF),
-    hover: rgb(0xDFE2E8),
-    pressed: rgb(0xD2D6DE),
-    selected: rgb(0xE5F2F0),
-    on_selected: rgb(0x16181D),
-    border: rgb(0xDADDE3),
-    text: rgb(0x16181D),
-    dim: rgb(0x626976),
-    accent: rgb(0x0F6E66),
-    accent_hover: rgb(0x0C5C55),
+    raised: rgb(0xEFE9E1),
+    line: rgb(0xE5DED3),
+    strong: rgb(0xB5A999),
+    text: rgb(0x1F1A15),
+    dim: rgb(0x5C5348),
+    faint: rgb(0x71675B),
+    accent: rgb(0xA84E1B),
+    accent_hover: rgb(0x8E4015),
     on_accent: rgb(0xFFFFFF),
-    warning: rgb(0x8A5300),
-    error: rgb(0xB3261E),
+    soft: rgb(0xF8E6D8),
+    success: rgb(0x35702D),
+    warn: rgb(0x7F5900),
+    warn_soft: rgb(0xFBF0D4),
+    danger: rgb(0xB3261E),
 };
 
 const DARK: Palette = Palette {
     dark: true,
     contrast: false,
-    window: rgb(0x151619),
-    surface: rgb(0x1E2024),
-    control: rgb(0x2B2E34),
-    hover: rgb(0x353941),
-    pressed: rgb(0x40444E),
-    selected: rgb(0x1F3432),
-    on_selected: rgb(0xECEEF1),
-    border: rgb(0x32353C),
-    text: rgb(0xECEEF1),
-    dim: rgb(0x9BA1AD),
-    accent: rgb(0x3CC8B4),
-    accent_hover: rgb(0x5DD7C5),
-    on_accent: rgb(0x05201D),
-    warning: rgb(0xF0B455),
-    error: rgb(0xFF8F86),
+    bg: rgb(0x171412),
+    side: rgb(0x110F0D),
+    surface: rgb(0x201C19),
+    raised: rgb(0x2C2722),
+    line: rgb(0x332E29),
+    strong: rgb(0x5E554B),
+    text: rgb(0xF5F0E7),
+    dim: rgb(0xBCB2A4),
+    faint: rgb(0x8E8477),
+    accent: rgb(0xEFA774),
+    accent_hover: rgb(0xF6BC93),
+    on_accent: rgb(0x24130A),
+    soft: rgb(0x3A2619),
+    success: rgb(0xA8CF8E),
+    warn: rgb(0xE9C46A),
+    warn_soft: rgb(0x2E2616),
+    danger: rgb(0xF4948B),
 };
 
 fn high_contrast() -> Option<Palette> {
@@ -108,29 +120,34 @@ fn high_contrast() -> Option<Palette> {
     }
     // SAFETY: no pointers.
     let sys = |index: SYS_COLOR_INDEX| COLORREF(unsafe { GetSysColor(index) });
+    let (window, text) = (sys(COLOR_WINDOW), sys(COLOR_WINDOWTEXT));
+    let (selected, on_selected) = (sys(COLOR_HIGHLIGHT), sys(COLOR_HIGHLIGHTTEXT));
+    let outline = sys(COLOR_BTNTEXT);
     Some(Palette {
         dark: false,
         contrast: true,
-        window: sys(COLOR_WINDOW),
-        surface: sys(COLOR_WINDOW),
-        control: sys(COLOR_WINDOW),
-        hover: sys(COLOR_3DFACE),
-        pressed: sys(COLOR_3DFACE),
-        selected: sys(COLOR_HIGHLIGHT),
-        on_selected: sys(COLOR_HIGHLIGHTTEXT),
-        border: sys(COLOR_BTNTEXT),
-        text: sys(COLOR_WINDOWTEXT),
-        dim: sys(COLOR_GRAYTEXT),
-        accent: sys(COLOR_HIGHLIGHT),
-        accent_hover: sys(COLOR_HIGHLIGHT),
-        on_accent: sys(COLOR_HIGHLIGHTTEXT),
-        warning: sys(COLOR_WINDOWTEXT),
-        error: sys(COLOR_WINDOWTEXT),
+        bg: window,
+        side: window,
+        surface: window,
+        raised: sys(COLOR_3DFACE),
+        line: outline,
+        strong: outline,
+        text,
+        dim: text,
+        faint: text,
+        accent: selected,
+        accent_hover: selected,
+        on_accent: on_selected,
+        soft: window,
+        success: text,
+        warn: text,
+        warn_soft: window,
+        danger: text,
     })
 }
 
-/// The "app mode" chosen in Windows Settings; light when it cannot be read.
-fn windows_uses_dark() -> bool {
+/// A light/dark switch of Windows Settings; light when it cannot be read.
+fn windows_light(name: PCWSTR) -> bool {
     let mut value = 1u32;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: `value` is writable and `size` is its byte length.
@@ -138,14 +155,23 @@ fn windows_uses_dark() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
+            name,
             RRF_RT_REG_DWORD,
             None,
             Some((&raw mut value).cast()),
             Some(&mut size),
         )
     };
-    result.is_ok() && value == 0
+    result.is_err() || value != 0
+}
+
+/// Whether the taskbar is light: it has its own switch.
+pub fn taskbar_light() -> bool {
+    match high_contrast() {
+        // COLORREF is 0x00BBGGRR; the green channel stands for brightness.
+        Some(palette) => (palette.bg.0 >> 8) & 0xFF > 0x7F,
+        None => windows_light(w!("SystemUsesLightTheme")),
+    }
 }
 
 /// `setting`: "light", "dark", anything else follows Windows.
@@ -156,7 +182,7 @@ pub fn palette(setting: &str) -> Palette {
     let dark = match setting {
         "light" => false,
         "dark" => true,
-        _ => windows_uses_dark(),
+        _ => !windows_light(w!("AppsUseLightTheme")),
     };
     if dark { DARK } else { LIGHT }
 }
@@ -178,7 +204,7 @@ pub fn title_bar(window: HWND, palette: &Palette) {
     let colors = if palette.contrast {
         [default, default]
     } else {
-        [palette.window, palette.text]
+        [palette.side, palette.text]
     };
     for (attribute, color) in [DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR]
         .into_iter()

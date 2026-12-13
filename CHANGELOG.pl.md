@@ -8,6 +8,18 @@ Wszystkie istotne zmiany w Affix. Format według
 
 ## [Nieopublikowane]
 
+### Dodano
+
+- Lista reguł z ikonami programów, małą mapą procesorów każdej reguły i tym, co reguła robi w tej chwili.
+- Wstrzymywanie i wznawianie z okna ustawień; lista działających kopii programu z numerami PID.
+- Kliknięcie nazwy rdzenia zaznacza albo odznacza cały rdzeń; Ctrl+S zapisuje, Delete usuwa wybraną regułę, Shift+Spacja przełącza cały rdzeń.
+- Przycisk Odrzuć oraz wybór dopasowania po ścieżce jako krótka lista rozwijana.
+
+### Zmieniono
+
+- Nowe, zwarte okno z dwoma panelami w ciepłych kolorach; Ustawienia i O programie to panele tego samego okna.
+- Nowa ikona programu; ikona w zasobniku pokazuje teraz kształtem, czy Affix czuwa, jest wstrzymany, czy ma problem.
+
 ## [0.1.0-beta.2] - 2026-12-05
 
 ### Zmienione

@@ -63,7 +63,7 @@ pub struct Item {
     /// Not 0: that means "dismissed with Esc".
     pub id: u16,
     pub text: String,
-    pub icon: Icon,
+    pub icon: Option<Icon>,
     pub enabled: bool,
     /// A line above it.
     pub separated: bool,
@@ -117,11 +117,20 @@ pub fn close() {
     }
 }
 
+/// Where the menu goes from its anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Next to a tray icon: above it when there is room.
+    Tray,
+    /// A list under a button.
+    Below,
+}
+
 /// Shows the menu at `anchor` (screen pixels), replacing an open one.
 pub fn open(
     owner: HWND,
     message: u32,
-    anchor: POINT,
+    (anchor, placement): (POINT, Placement),
     palette: Palette,
     items: Vec<Item>,
 ) -> windows::core::Result<()> {
@@ -177,8 +186,8 @@ pub fn open(
         DwmSetWindowAttribute(
             window,
             DWMWA_BORDER_COLOR,
-            (&raw const palette.border).cast(),
-            size_of_val(&palette.border) as u32,
+            (&raw const palette.strong).cast(),
+            size_of_val(&palette.strong) as u32,
         )
     };
 
@@ -244,7 +253,11 @@ pub fn open(
         right: info.rcWork.right,
         bottom: info.rcWork.bottom,
     };
-    let (x, y) = flyout::place((anchor.x, anchor.y), size, work, look.px(GAP));
+    let gap = look.px(GAP);
+    let (x, y) = match placement {
+        Placement::Tray => flyout::place((anchor.x, anchor.y), size, work, gap),
+        Placement::Below => flyout::below((anchor.x, anchor.y), size, work, gap),
+    };
 
     let shown = Rc::new(Popup {
         window,
@@ -362,10 +375,10 @@ impl Popup {
             for &y in &self.lines {
                 let y = y as f32;
                 let rule = Area::new(inset, y, all.right - inset, y + line);
-                canvas.fill(rule, 0.0, pixel(c.border));
+                canvas.fill(rule, 0.0, pixel(c.line));
             }
             if !self.rounded {
-                canvas.outline(all, 0.0, line, pixel(c.border));
+                canvas.outline(all, 0.0, line, pixel(c.strong));
             }
         };
         buffered(dc, &rect, shapes, |_, _| {});
@@ -380,20 +393,22 @@ impl Popup {
         let px = |v: i32| self.look.px(v) as f32;
         let on = item.enabled && draw.uItemState.0 & CDIS_FOCUS.0 != 0;
         let (words_color, icon_color) = match (item.enabled, on, c.contrast) {
-            (false, ..) => (c.dim, c.dim),
-            (_, true, true) => (c.on_selected, c.on_selected),
+            (false, ..) => (c.faint, c.faint),
+            (_, true, true) => (c.on_accent, c.on_accent),
             (_, true, false) => (c.text, c.accent),
             _ => (c.text, c.dim),
         };
         let shapes = |canvas: &mut Canvas, all: Area| {
             canvas.clear(pixel(c.surface));
             if on {
-                let fill = if c.contrast { c.selected } else { c.control };
+                let fill = if c.contrast { c.accent } else { c.raised };
                 canvas.fill(all, px(6), pixel(fill));
             }
             let top = ((all.bottom - px(ICON)) / 2.0).floor();
             let at = Area::new(px(ICON_LEFT), top, px(ICON_LEFT + ICON), top + px(ICON));
-            canvas.icon(item.icon, at, pixel(icon_color));
+            if let Some(icon) = item.icon {
+                canvas.icon(icon, at, pixel(icon_color));
+            }
         };
         let words = |dc: HDC, all: RECT| {
             let rect = RECT {
