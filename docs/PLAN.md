@@ -13,9 +13,10 @@ or with P- and E-cores.
 |---|---|---|
 | Private memory in the tray | ≤ 5 MB | Task Manager → Details → "Memory (private working set)" after 10 min in the tray with 3 rules |
 | Background CPU | ≈ 0 %: < 1 s CPU time per hour on a quiet system, ≤ 8 s per hour while processes keep starting | `(Get-Process affix).TotalProcessorTime` at start and after one hour |
-| `.exe` size | ≤ 1 MB | `target\release\affix.exe` |
+| `.exe` size | ≤ 1,000,000 bytes | `target\release\affix.exe` |
 | Start to tray icon | < 100 ms | start-up time in the debug log |
 | Settings window open | ≤ 15 MB, back to the tray budget after closing | as above |
+| Window open from the tray | < 50 ms (median) | from the "show settings" message to a visible window, on the development PC |
 
 Exceeding the budget is a bug to fix before the next stage. Results are recorded in the project log.
 
@@ -28,17 +29,28 @@ Exceeding the budget is a bug to fix before the next stage. Results are recorded
 - UI: plain Win32 (window, buttons, list boxes, one combo box). No WebView, no GPU, no frameworks. Controls are
   standard (keyboard, screen readers) but drawn by Affix: `draw` renders anti-aliased rounded shapes and line icons
   into an off-screen bitmap (no GDI+, no image files), GDI writes the text (Segoe UI Variable where present).
-  One theme button cycles auto → light → dark; the corner button shows the link icons (off in the elevated copy).
+- Layout (owner decision 2026-12-13): one window of two panes. Left: the rules with the program icon, a map of
+  its processors and its state. Right: the rule editor, the program list, Settings or About. A rebuild destroys
+  and creates the controls; what the watcher reports updates them in place. The processor map is compacted and
+  then scrolls by whole lines when the screen is too low.
+- Program icons come from the `.exe` with `PrivateExtractIconsW`, at most 128 cached, only while the window is
+  open; no shell extension is loaded and UNC paths are skipped. A letter stands in when there is none.
+- Shortcuts: Ctrl+S saves, Delete removes the selected rule, Shift+Space toggles a whole core, Enter and Esc as in
+  a dialog.
+- The tray icon is drawn at run time (`src/dok.rs`) in the colours of the taskbar; watching, paused and error
+  differ in shape.
 - Theme (owner decision 2026-12-05): `settings.theme` = `auto` (default, follows the Windows app mode), `light`
   or `dark`. Documented calls only: own drawing (custom draw, owner draw, `WM_CTLCOLOR*`), `DWMWA_USE_IMMERSIVE_DARK_MODE`
   and, on Windows 11, `DWMWA_CAPTION_COLOR` / `DWMWA_TEXT_COLOR` for the title bar, `SetWindowTheme` with empty
   names so tooltips accept colours; the Windows app mode is read from
-  `HKCU\...\Themes\Personalize\AppsUseLightTheme`. No undocumented uxtheme calls, so these stay light: list
-  scroll bars, the frame and scroll bar of the open language list and the file picker.
+  `HKCU\...\Themes\Personalize\AppsUseLightTheme`. No undocumented uxtheme functions. In dark mode the list boxes and scroll bars get the theme name
+  `DarkMode_Explorer` through the documented `SetWindowTheme` (the name itself is not documented; where Windows
+  does not know it they stay light). The open language list and the file picker stay light.
   High contrast uses the system colours.
 - Manifest: `asInvoker`, DPI `PerMonitorV2`, Common Controls 6, `supportedOS` Windows 10/11.
 - Version resource (`FileVersion`, `ProductVersion`) generated from `version.txt` by `build.rs`.
-- `assets/affix.ico` (16 to 256 px) is drawn by `tools/make_icon.py` (Python, standard library only).
+- `assets/affix.ico` (16 to 256 px, hand fitted up to 32 px) and `assets/affix.png` are drawn by
+  `tools/make_icon.py` (Python, standard library only).
 
 ## 4. Architecture
 ```
@@ -48,8 +60,9 @@ affix.exe
 ```
 Modules (`src/`): `config` (TOML, atomic save), `i18n` (languages), `safety` (hard rules, pure logic),
 `topology` (CPU Sets + L3), `process` (one handle: verify → change), `watcher`, `tray`, `editor` (what the
-settings window edits, pure), `ui` (the window), `theme` (colours), `draw` (shapes and icons, pure), `menu` (the tray menu), `flyout` (its place
-and keyboard order, pure).
+settings window edits, pure), `layout` (processor map geometry, pure), `status` (what a rule is doing, pure),
+`ui/` (the window: life cycle, messages, commands, panes, drawing), `theme` (colours), `draw` (shapes and icons,
+pure), `dok` (tray icon, pure), `menu` (the tray menu), `flyout` (its place and keyboard order, pure).
 
 Tray menu (owner decision 2026-12-05): an own popup drawn like the window, created on demand and destroyed
 when it closes (focus loss, Esc, a command). Items are real buttons (screen readers); Up, Down, Tab, Home,
