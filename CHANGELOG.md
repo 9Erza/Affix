@@ -8,6 +8,8 @@ All notable changes to Affix are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta.1] - 2026-12-14
+
 ### Added
 
 - A rules list with program icons, a small map of each rule's processors and what the rule is doing right now.
@@ -19,6 +21,11 @@ All notable changes to Affix are documented here. The format follows
 
 - A new, compact two-pane window in warm colours, with Settings and About as panes of the same window.
 - A new program icon; the tray icon now shows by its shape whether Affix is watching, paused or has a problem.
+
+### Fixed
+
+- Dark theme: the scroll bars of the lists are dark too.
+- High contrast: disabled controls and unused processors can be told apart.
 
 ## [0.1.0-beta.2] - 2026-12-05
 

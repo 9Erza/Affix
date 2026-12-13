@@ -15,7 +15,7 @@ while using almost nothing itself.
 ![Rust](https://img.shields.io/badge/Rust-stable-B7410E?style=flat-square)
 [![CI](https://github.com/9Erza/Affix/actions/workflows/ci.yml/badge.svg)](https://github.com/9Erza/Affix/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0-2EA44F?style=flat-square)](NOTICE.md)
-![Version](https://img.shields.io/badge/version-0.1.0--beta.2-EAB45D?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.2.0--beta.1-EAB45D?style=flat-square)
 
 [Website](https://erza.studio/affix/) · [Download](#download) · [Features](#features) · [Safety](#safety-and-anti-cheat) · [Build](#build-from-source) · [Support the project](https://buymeacoffee.com/9erza)
 
@@ -48,14 +48,17 @@ no network at all, unless you enable the automatic update check or click the che
 
 ## Why so light
 
-| Target | Budget |
-| --- | --- |
-| Memory in the tray (private working set) | **≤ 5 MB** |
-| CPU in the background | **≈ 0 %** — under 1 s of CPU time per hour on a quiet system, at most 8 s while programs keep starting |
-| Executable size | **≤ 1 MB** |
-| Start-up | **< 100 ms** |
+| Target | Budget | Measured in 0.2.0-beta.1 |
+| --- | --- | --- |
+| Memory in the tray (private working set) | **≤ 5 MB** | 1.4 MB |
+| Memory with the settings window open | **≤ 15 MB** | 2.1 MB |
+| CPU in the background | **≈ 0 %** — under 1 s of CPU time per hour on a quiet system, at most 8 s while programs keep starting | — |
+| Executable size | **≤ 1 MB** | 0.95 MB |
+| Start to tray icon | **< 100 ms** | 16 ms |
+| Settings window from the tray | **< 50 ms** | 27 ms |
 
-These are hard limits: every release is measured against them.
+These are hard limits: every release is measured against them. The measurements are from one PC
+(Ryzen 7 7800X3D, Windows 11) with three rules; yours will differ.
 
 ## Features
 
@@ -68,8 +71,12 @@ These are hard limits: every release is measured against them.
   what your processor has. [Send us your layout](#help-test-processors).
 - **Self-healing** — if a game resets its own settings, Affix re-applies them (at most 5 times, then it backs off).
 - **One-click restore** — pause Affix or put every running program back exactly as it was.
-- **Tray icon and a small settings window** — pick a running program or an `.exe`, click processors, see what was applied.
-  Light, dark or following Windows.
+- **A compact window** — your rules on the left with the program's icon, a map of its processors and its state;
+  on the right the processors as cores with their threads. Add a running program or pick an `.exe`. Light, dark
+  or following Windows, and high contrast.
+- **A state you can read** — *Waiting for start*, *Applied* (with the process IDs of every copy), *Paused*,
+  *Access denied*. The tray icon changes its shape when Affix is paused or has a problem.
+- **Keyboard** — Ctrl+S saves, Delete removes a rule, Shift+Space takes a whole core.
 - **Autostart** — optional, off by default: with Windows, or as administrator for programs that run elevated
   ([how that stays safe](SECURITY.md)).
 - **English and Polish** — chosen automatically from Windows, switchable, and you can
@@ -107,7 +114,7 @@ No tool can guarantee that every anti-cheat accepts this. Full details: [SECURIT
 
 ## Download
 
-Download **`Affix.exe`** from [GitHub Releases](https://github.com/9Erza/Affix/releases/latest) and run it. That is the whole
+Download **`Affix.exe`** from the newest release on [GitHub Releases](https://github.com/9Erza/Affix/releases) and run it. That is the whole
 program: one file, nothing to install or unpack. Its icon appears in the tray next to the clock.
 The file is not code-signed, so Windows SmartScreen may warn. The release text lists its SHA-256, and
 `.\Affix.exe --licenses | Out-File licenses.txt` shows the licenses. Requirements: **Windows 10 or 11, 64-bit**.

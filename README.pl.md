@@ -15,7 +15,7 @@ a sam nie zużywa prawie nic.
 ![Rust](https://img.shields.io/badge/Rust-stable-B7410E?style=flat-square)
 [![CI](https://github.com/9Erza/Affix/actions/workflows/ci.yml/badge.svg)](https://github.com/9Erza/Affix/actions/workflows/ci.yml)
 [![Licencja](https://img.shields.io/badge/licencja-GPL--3.0-2EA44F?style=flat-square)](NOTICE.pl.md)
-![Wersja](https://img.shields.io/badge/version-0.1.0--beta.2-EAB45D?style=flat-square)
+![Wersja](https://img.shields.io/badge/version-0.2.0--beta.1-EAB45D?style=flat-square)
 
 [Strona](https://erza.studio/affix/) · [Pobieranie](#pobieranie) · [Funkcje](#funkcje) · [Bezpieczeństwo](#bezpieczeństwo-i-anticheaty) · [Budowanie](#budowanie-ze-źródeł) · [Wesprzyj projekt](https://buymeacoffee.com/9erza)
 
@@ -48,14 +48,17 @@ domyślnie jest ono wyłączone.
 
 ## Dlaczego taki lekki
 
-| Cel | Budżet |
-| --- | --- |
-| Pamięć w zasobniku (prywatny zestaw roboczy) | **≤ 5 MB** |
-| CPU w tle | **≈ 0%**: poniżej 1 s czasu procesora na godzinę w spokojnym systemie, najwyżej 8 s, gdy wciąż startują programy |
-| Rozmiar pliku .exe | **≤ 1 MB** |
-| Uruchomienie | **< 100 ms** |
+| Cel | Budżet | Zmierzone w 0.2.0-beta.1 |
+| --- | --- | --- |
+| Pamięć w zasobniku (prywatny zestaw roboczy) | **≤ 5 MB** | 1,4 MB |
+| Pamięć z otwartym oknem ustawień | **≤ 15 MB** | 2,1 MB |
+| CPU w tle | **≈ 0%**: poniżej 1 s czasu procesora na godzinę w spokojnym systemie, najwyżej 8 s, gdy wciąż startują programy | — |
+| Rozmiar pliku .exe | **≤ 1 MB** | 0,95 MB |
+| Od startu do ikony w zasobniku | **< 100 ms** | 16 ms |
+| Okno ustawień z zasobnika | **< 50 ms** | 27 ms |
 
-To twarde limity: każde wydanie jest z nimi porównywane.
+To twarde limity: każde wydanie jest z nimi porównywane. Pomiary pochodzą z jednego komputera
+(Ryzen 7 7800X3D, Windows 11) z trzema regułami; u Ciebie będą inne.
 
 ## Funkcje
 
@@ -68,8 +71,12 @@ To twarde limity: każde wydanie jest z nimi porównywane.
   się je rozpoznać. Widzisz tylko to, co ma Twój procesor. [Przyślij nam jego układ](#pomóż-sprawdzić-procesory).
 - **Samonaprawa**: jeśli gra sama zmieni swoje ustawienia, Affix je przywróci (maksymalnie 5 razy, potem odpuszcza).
 - **Przywracanie jednym kliknięciem**: wstrzymaj Affix albo przywróć wszystkie programy do stanu sprzed zmian.
-- **Ikona w zasobniku i małe okno ustawień**: wybierz działający program albo plik `.exe`, kliknij procesory
-  i sprawdź, co zastosowano. Motyw jasny, ciemny albo zgodny z Windows.
+- **Zwarte okno**: po lewej reguły z ikoną programu, mapą jego procesorów i stanem; po prawej procesory jako
+  rdzenie z wątkami. Dodaj działający program albo wskaż plik `.exe`. Motyw jasny, ciemny, zgodny z Windows
+  oraz wysoki kontrast.
+- **Czytelny stan**: *Czeka na start*, *Zastosowano* (z numerami PID każdej kopii), *Wstrzymany*, *Odmowa
+  dostępu*. Ikona w zasobniku zmienia kształt, gdy Affix jest wstrzymany albo ma problem.
+- **Klawiatura**: Ctrl+S zapisuje, Delete usuwa regułę, Shift+Spacja bierze cały rdzeń.
 - **Autostart**: opcjonalny, domyślnie wyłączony: razem z Windows albo jako administrator dla programów
   uruchamianych z podniesionymi uprawnieniami ([jak pozostaje bezpieczny](SECURITY.pl.md)).
 - **Angielski i polski**: wybierane automatycznie według Windows, do zmiany w ustawieniach. Możesz też
@@ -106,7 +113,7 @@ Jeśli gra albo anticheat odmówi dostępu, Affix to pokaże i odpuści, nigdy n
 
 ## Pobieranie
 
-Pobierz **`Affix.exe`** ze [strony wydań](https://github.com/9Erza/Affix/releases/latest) i uruchom. To cały program:
+Pobierz **`Affix.exe`** z najnowszego wydania na [stronie wydań](https://github.com/9Erza/Affix/releases) i uruchom. To cały program:
 jeden plik, bez instalacji i rozpakowywania. Ikona pojawi się w zasobniku obok zegara.
 Plik nie jest podpisany cyfrowo, więc Windows SmartScreen może ostrzegać. Sumę SHA-256 znajdziesz w opisie wydania,
 a licencje pokaże `.\Affix.exe --licenses | Out-File licenses.txt`. Wymagania: **Windows 10 lub 11, 64-bit**.
