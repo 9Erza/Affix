@@ -66,7 +66,7 @@ pub struct Inspection {
 }
 
 #[cfg(windows)]
-pub use win::{WindowsBackend, inspect, pids, programs, snapshot, windows_dir};
+pub use win::{WindowsBackend, image_path, inspect, pids, programs, snapshot, windows_dir};
 
 #[cfg(windows)]
 mod win {
@@ -472,6 +472,14 @@ mod win {
         out.sort_by_cached_key(|(name, path)| (name.to_lowercase(), path.clone()));
         out.dedup();
         out
+    }
+
+    /// The full path of a running program, through a query-only handle. For
+    /// its icon, and only for instances a rule already covers.
+    pub fn image_path(pid: u32) -> Option<String> {
+        Handle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+            .ok()
+            .and_then(|h| h.path())
     }
 
     /// Read-only look at one process. Err = Win32 error code.

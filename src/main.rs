@@ -14,6 +14,8 @@ mod app;
 mod autostart;
 mod config;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod dok;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod draw;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod editor;
@@ -23,6 +25,8 @@ mod elevated;
 mod flyout;
 mod i18n;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod layout;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod log;
 #[cfg(windows)]
 mod menu;
@@ -31,6 +35,8 @@ mod paths;
 mod process;
 mod rules;
 mod safety;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod status;
 #[cfg(windows)]
 mod theme;
 mod topology;

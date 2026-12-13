@@ -457,7 +457,6 @@ mod win {
         /// Filled by the thread only while the settings window is open.
         publish: AtomicBool,
         live: Mutex<Vec<Live>>,
-        paused: AtomicBool,
     }
 
     impl Control {
@@ -468,7 +467,6 @@ mod win {
                 commands: Mutex::new(Vec::new()),
                 publish: AtomicBool::new(false),
                 live: Mutex::new(Vec::new()),
-                paused: AtomicBool::new(false),
             })
         }
 
@@ -504,10 +502,6 @@ mod win {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
-        }
-
-        pub fn paused(&self) -> bool {
-            self.paused.load(Ordering::Relaxed)
         }
 
         fn set_live(&self, engine: &Engine) {
@@ -594,7 +588,6 @@ mod win {
                             }
                         }
                     }
-                    control.paused.store(paused, Ordering::Relaxed);
                     control.set_live(&engine);
                     stopping = control.wait(active.then(|| engine.interval()));
                 }

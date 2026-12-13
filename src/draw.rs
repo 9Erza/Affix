@@ -14,26 +14,190 @@ pub struct Canvas<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
-    /// Theme follows Windows.
-    Monitor,
-    Sun,
-    Moon,
-    Link,
-    Coffee,
-    /// Source code.
-    Branch,
-    Globe,
-    /// A small chip, struck out: "without E cores".
-    NoECores,
-    /// Two threads, the second one struck out: "without HT/SMT".
-    NoSmt,
-    /// Settings: two sliders.
-    Sliders,
+    Plus,
+    ChevronDown,
+    Trash,
+    Info,
+    Gear,
     Pause,
     Play,
     /// An arrow going back round.
     Restore,
     Power,
+    Sliders,
+    /// Applied.
+    CheckCircle,
+    /// Waiting for the program to start.
+    DashedCircle,
+    /// The rule is off.
+    SlashCircle,
+    /// Needs administrator, protected.
+    Shield,
+    /// Denied or failed.
+    AlertCircle,
+    /// Partly applied, warnings.
+    Triangle,
+    Check,
+    Search,
+    Folder,
+    /// A running program.
+    Window,
+    Heart,
+}
+
+/// One stroke of an icon, on a 24 x 24 grid.
+enum Stroke {
+    /// Connected lines.
+    Line(&'static [(f32, f32)]),
+    /// Outline of a rounded box: left, top, right, bottom, radius.
+    Box(f32, f32, f32, f32, f32),
+    /// Part of a circle: centre, radius, from and to in degrees, clockwise
+    /// from the right.
+    Arc(f32, f32, f32, f32, f32),
+}
+
+use Stroke::{Arc, Box, Line};
+
+const fn circle(x: f32, y: f32, r: f32) -> Stroke {
+    Arc(x, y, r, 0.0, 360.0)
+}
+
+fn strokes(icon: Icon) -> &'static [Stroke] {
+    match icon {
+        Icon::Plus => &[
+            Line(&[(12.0, 5.0), (12.0, 19.0)]),
+            Line(&[(5.0, 12.0), (19.0, 12.0)]),
+        ],
+        Icon::ChevronDown => &[Line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)])],
+        Icon::Trash => &[
+            Line(&[(4.0, 7.0), (20.0, 7.0)]),
+            Line(&[(9.0, 7.0), (9.0, 4.0), (15.0, 4.0), (15.0, 7.0)]),
+            Line(&[(6.0, 7.0), (7.0, 20.0), (17.0, 20.0), (18.0, 7.0)]),
+            Line(&[(10.0, 11.0), (10.0, 16.0)]),
+            Line(&[(14.0, 11.0), (14.0, 16.0)]),
+        ],
+        Icon::Info => &[
+            const { circle(12.0, 12.0, 9.0) },
+            Line(&[(12.0, 11.0), (12.0, 16.5)]),
+            Line(&[(12.0, 7.6), (12.0, 7.7)]),
+        ],
+        Icon::Gear => &[
+            const { circle(12.0, 12.0, 3.0) },
+            const { circle(12.0, 12.0, 7.0) },
+            Line(&[(12.0, 2.5), (12.0, 5.0)]),
+            Line(&[(12.0, 19.0), (12.0, 21.5)]),
+            Line(&[(2.5, 12.0), (5.0, 12.0)]),
+            Line(&[(19.0, 12.0), (21.5, 12.0)]),
+            Line(&[(5.3, 5.3), (7.0, 7.0)]),
+            Line(&[(17.0, 17.0), (18.7, 18.7)]),
+            Line(&[(18.7, 5.3), (17.0, 7.0)]),
+            Line(&[(7.0, 17.0), (5.3, 18.7)]),
+        ],
+        Icon::Pause => &[
+            Box(7.0, 5.0, 10.0, 19.0, 1.0),
+            Box(14.0, 5.0, 17.0, 19.0, 1.0),
+        ],
+        Icon::Play => &[Line(&[(7.0, 4.5), (19.0, 12.0), (7.0, 19.5), (7.0, 4.5)])],
+        Icon::Restore => &[
+            Arc(12.0, 12.5, 8.5, -145.0, 155.0),
+            Line(&[(4.0, 3.0), (5.0, 7.6), (9.6, 7.6)]),
+        ],
+        Icon::Power => &[
+            Arc(12.0, 13.0, 8.5, -55.0, 235.0),
+            Line(&[(12.0, 3.0), (12.0, 11.0)]),
+        ],
+        Icon::Sliders => &[
+            Line(&[(3.0, 7.0), (12.0, 7.0)]),
+            Line(&[(18.0, 7.0), (21.0, 7.0)]),
+            const { circle(15.0, 7.0, 3.0) },
+            Line(&[(3.0, 17.0), (6.0, 17.0)]),
+            Line(&[(12.0, 17.0), (21.0, 17.0)]),
+            const { circle(9.0, 17.0, 3.0) },
+        ],
+        Icon::CheckCircle => &[
+            const { circle(12.0, 12.0, 9.0) },
+            Line(&[(8.0, 12.2), (11.0, 15.0), (16.0, 9.5)]),
+        ],
+        Icon::DashedCircle => &[
+            Arc(12.0, 12.0, 9.0, -12.0, 12.0),
+            Arc(12.0, 12.0, 9.0, 33.0, 57.0),
+            Arc(12.0, 12.0, 9.0, 78.0, 102.0),
+            Arc(12.0, 12.0, 9.0, 123.0, 147.0),
+            Arc(12.0, 12.0, 9.0, 168.0, 192.0),
+            Arc(12.0, 12.0, 9.0, 213.0, 237.0),
+            Arc(12.0, 12.0, 9.0, 258.0, 282.0),
+            Arc(12.0, 12.0, 9.0, 303.0, 327.0),
+        ],
+        Icon::SlashCircle => &[
+            const { circle(12.0, 12.0, 9.0) },
+            Line(&[(9.0, 15.0), (15.0, 9.0)]),
+        ],
+        Icon::Shield => &[
+            Line(&[
+                (12.0, 3.0),
+                (19.5, 6.0),
+                (19.5, 12.0),
+                (17.0, 17.5),
+                (12.0, 21.0),
+                (7.0, 17.5),
+                (4.5, 12.0),
+                (4.5, 6.0),
+                (12.0, 3.0),
+            ]),
+            Line(&[(12.0, 8.0), (12.0, 12.5)]),
+            Line(&[(12.0, 16.0), (12.0, 16.1)]),
+        ],
+        Icon::AlertCircle => &[
+            const { circle(12.0, 12.0, 9.0) },
+            Line(&[(12.0, 7.5), (12.0, 12.5)]),
+            Line(&[(12.0, 16.2), (12.0, 16.3)]),
+        ],
+        Icon::Triangle => &[
+            Line(&[(12.0, 4.0), (21.5, 20.0), (2.5, 20.0), (12.0, 4.0)]),
+            Line(&[(12.0, 10.0), (12.0, 14.0)]),
+            Line(&[(12.0, 17.0), (12.0, 17.1)]),
+        ],
+        Icon::Check => &[Line(&[(5.0, 12.5), (10.0, 17.0), (19.0, 7.0)])],
+        Icon::Search => &[
+            const { circle(11.0, 11.0, 7.0) },
+            Line(&[(16.2, 16.2), (20.5, 20.5)]),
+        ],
+        Icon::Folder => &[Line(&[
+            (3.0, 18.5),
+            (3.0, 5.5),
+            (9.0, 5.5),
+            (11.5, 8.0),
+            (20.0, 8.0),
+            (20.0, 11.0),
+            (6.5, 11.0),
+            (3.0, 18.5),
+            (18.0, 18.5),
+            (21.5, 11.0),
+            (20.0, 11.0),
+        ])],
+        Icon::Window => &[
+            Box(3.0, 4.0, 21.0, 20.0, 2.5),
+            Line(&[(3.0, 9.0), (21.0, 9.0)]),
+            Line(&[(7.0, 6.5), (7.1, 6.5)]),
+        ],
+        Icon::Heart => &[Line(&[
+            (12.0, 20.0),
+            (4.5, 12.5),
+            (3.5, 10.0),
+            (3.8, 7.5),
+            (5.5, 5.4),
+            (8.0, 4.8),
+            (10.3, 5.6),
+            (12.0, 7.6),
+            (13.7, 5.6),
+            (16.0, 4.8),
+            (18.5, 5.4),
+            (20.2, 7.5),
+            (20.5, 10.0),
+            (19.5, 12.5),
+            (12.0, 20.0),
+        ])],
+    }
 }
 
 /// A rectangle given by its edges.
@@ -66,13 +230,26 @@ impl Area {
 
     /// Distance to the edge of the rectangle with corners of `radius`.
     fn rounded(self, radius: f32, x: f32, y: f32) -> f32 {
+        self.cornered([radius; 4], x, y)
+    }
+
+    /// The same with a radius per corner: top left, top right, bottom right,
+    /// bottom left.
+    fn cornered(self, [tl, tr, br, bl]: [f32; 4], x: f32, y: f32) -> f32 {
         let (hw, hh) = (
             (self.right - self.left) / 2.0,
             (self.bottom - self.top) / 2.0,
         );
+        let (dx, dy) = (x - (self.left + hw), y - (self.top + hh));
+        let radius = match (dx < 0.0, dy < 0.0) {
+            (true, true) => tl,
+            (false, true) => tr,
+            (false, false) => br,
+            (true, false) => bl,
+        };
         let r = radius.min(hw).min(hh).max(0.0);
-        let qx = (x - (self.left + hw)).abs() - (hw - r);
-        let qy = (y - (self.top + hh)).abs() - (hh - r);
+        let qx = dx.abs() - (hw - r);
+        let qy = dy.abs() - (hh - r);
         qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
     }
 }
@@ -140,6 +317,17 @@ impl<'a> Canvas<'a> {
         });
     }
 
+    /// Fill and border of a rectangle with its own radius at each corner.
+    pub fn capsule(&mut self, area: Area, radii: [f32; 4], fill: u32, border: Option<(f32, u32)>) {
+        self.paint(area, fill, |x, y| area.cornered(radii, x, y));
+        if let Some((width, color)) = border {
+            self.paint(area, color, |x, y| {
+                let d = area.cornered(radii, x, y);
+                d.max(-d - width)
+            });
+        }
+    }
+
     pub fn disc(&mut self, (cx, cy): (f32, f32), radius: f32, color: u32) {
         self.fill(
             Area::new(cx - radius, cy - radius, cx + radius, cy + radius),
@@ -169,160 +357,35 @@ impl<'a> Canvas<'a> {
         });
     }
 
-    /// `icon` centred in `area`, drawn on a 24 × 24 grid.
+    /// `icon` centred in `area`, drawn on a 24 x 24 grid.
     pub fn icon(&mut self, icon: Icon, area: Area, color: u32) {
         let side = (area.right - area.left).min(area.bottom - area.top);
         let unit = side / 24.0;
         let left = (area.left + area.right - side) / 2.0;
         let top = (area.top + area.bottom - side) / 2.0;
         let at = |x: f32, y: f32| (left + x * unit, top + y * unit);
-        let boxed = |l: f32, t: f32, r: f32, b: f32| {
-            let (a, z) = (at(l, t), at(r, b));
-            Area::new(a.0, a.1, z.0, z.1)
-        };
         let width = (1.7 * unit).max(1.0);
-        let half = width / 2.0;
-        let all = boxed(0.0, 0.0, 24.0, 24.0);
-        let ring = |c: &mut Self, centre: (f32, f32), r: f32| {
-            c.outline(
-                Area::new(
-                    centre.0 - r * unit - half,
-                    centre.1 - r * unit - half,
-                    centre.0 + r * unit + half,
-                    centre.1 + r * unit + half,
-                ),
-                r * unit + half,
-                width,
-                color,
-            );
-        };
-        let path = |c: &mut Self, points: &[(f32, f32)]| {
-            let points: Vec<(f32, f32)> = points.iter().map(|&(x, y)| at(x, y)).collect();
-            c.line(&points, width, color);
-        };
-        match icon {
-            Icon::Monitor => {
-                self.outline(boxed(3.0, 4.0, 21.0, 17.0), 2.5 * unit, width, color);
-                path(self, &[(12.0, 17.0), (12.0, 20.0)]);
-                path(self, &[(8.0, 20.0), (16.0, 20.0)]);
-            }
-            Icon::Sun => {
-                ring(self, at(12.0, 12.0), 4.0);
-                for n in 0..8 {
-                    let (sin, cos) = (n as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                    let ray = |r: f32| (12.0 + cos * r, 12.0 + sin * r);
-                    path(self, &[ray(7.5), ray(9.5)]);
+        for stroke in strokes(icon) {
+            match *stroke {
+                Line(points) => {
+                    let points: Vec<(f32, f32)> = points.iter().map(|&(x, y)| at(x, y)).collect();
+                    self.line(&points, width, color);
                 }
-            }
-            Icon::Moon => {
-                // The outline of one disc with another taken out of it.
-                let (a, b) = (at(12.0, 12.5), at(17.5, 7.0));
-                let (ra, rb) = (8.5 * unit, 7.2 * unit);
-                self.paint(all, color, |x, y| {
-                    let outer = (x - a.0).hypot(y - a.1) - ra;
-                    let bite = (x - b.0).hypot(y - b.1) - rb;
-                    outer.max(-bite).abs() - half
-                });
-            }
-            Icon::Link => {
-                for (from, to) in [((6.8, 17.2), (9.8, 14.2)), ((14.2, 9.8), (17.2, 6.8))] {
-                    let (a, b) = (at(from.0, from.1), at(to.0, to.1));
-                    self.paint(all, color, |x, y| {
-                        (segment(a, b, x, y) - 3.4 * unit).abs() - half
-                    });
+                Box(l, t, r, b, radius) => {
+                    let (a, z) = (at(l, t), at(r, b));
+                    let area = Area::new(a.0, a.1, z.0, z.1);
+                    self.outline(area, radius * unit, width, color);
                 }
-                path(self, &[(9.6, 14.4), (14.4, 9.6)]);
-            }
-            Icon::Coffee => {
-                // A wide mug, its handle and two wisps of steam.
-                self.outline(boxed(3.5, 10.0, 17.0, 20.5), 4.5 * unit, width, color);
-                path(
-                    self,
-                    &[
-                        (16.8, 11.8),
-                        (19.6, 12.0),
-                        (20.6, 13.8),
-                        (19.5, 15.8),
-                        (16.6, 16.4),
-                    ],
-                );
-                for x in [8.0, 12.5] {
-                    path(self, &[(x, 7.4), (x - 0.7, 5.8), (x + 0.5, 4.2), (x, 2.8)]);
+                Arc(x, y, r, from, to) => {
+                    let steps = ((to - from) / 12.0).ceil().max(2.0) as usize;
+                    let points: Vec<(f32, f32)> = (0..=steps)
+                        .map(|n| {
+                            let angle = (from + (to - from) * n as f32 / steps as f32).to_radians();
+                            at(x + angle.cos() * r, y + angle.sin() * r)
+                        })
+                        .collect();
+                    self.line(&points, width, color);
                 }
-            }
-            Icon::Branch => {
-                for (x, y) in [(7.0, 5.5), (7.0, 18.5), (17.0, 7.5)] {
-                    ring(self, at(x, y), 2.3);
-                }
-                path(self, &[(7.0, 7.8), (7.0, 16.2)]);
-                path(
-                    self,
-                    &[
-                        (17.0, 9.8),
-                        (16.4, 12.2),
-                        (14.4, 13.6),
-                        (10.0, 14.3),
-                        (7.0, 16.2),
-                    ],
-                );
-            }
-            Icon::Globe => {
-                ring(self, at(12.0, 12.0), 9.0);
-                path(self, &[(3.0, 12.0), (21.0, 12.0)]);
-                let meridian: Vec<(f32, f32)> = (0..=32)
-                    .map(|n| {
-                        let (sin, cos) = (n as f32 * std::f32::consts::TAU / 32.0).sin_cos();
-                        (12.0 + cos * 4.0, 12.0 + sin * 9.0)
-                    })
-                    .collect();
-                path(self, &meridian);
-            }
-            Icon::NoECores => {
-                for (x, y) in [(4.0, 4.0), (13.0, 4.0), (4.0, 13.0)] {
-                    self.outline(boxed(x, y, x + 7.0, y + 7.0), 1.5 * unit, width, color);
-                }
-                path(self, &[(14.0, 14.0), (20.0, 20.0)]);
-                path(self, &[(20.0, 14.0), (14.0, 20.0)]);
-            }
-            Icon::NoSmt => {
-                path(self, &[(7.0, 4.0), (7.0, 20.0)]);
-                path(self, &[(16.0, 4.0), (16.0, 11.0)]);
-                path(self, &[(13.0, 14.0), (19.0, 20.0)]);
-                path(self, &[(19.0, 14.0), (13.0, 20.0)]);
-            }
-            Icon::Sliders => {
-                for (y, knob) in [(7.0, 15.0), (17.0, 9.0)] {
-                    path(self, &[(3.0, y), (knob - 3.0, y)]);
-                    path(self, &[(knob + 3.0, y), (21.0, y)]);
-                    ring(self, at(knob, y), 3.0);
-                }
-            }
-            Icon::Pause => {
-                for x in [8.5, 15.5] {
-                    path(self, &[(x, 5.0), (x, 19.0)]);
-                }
-            }
-            Icon::Play => path(self, &[(7.0, 4.5), (19.0, 12.0), (7.0, 19.5), (7.0, 4.5)]),
-            Icon::Restore => {
-                // Most of a circle, with an arrow head at the top left.
-                let arc: Vec<(f32, f32)> = (0..=24)
-                    .map(|n| {
-                        let angle = (-145.0 + n as f32 * 12.5).to_radians();
-                        (12.0 + angle.cos() * 8.5, 12.5 + angle.sin() * 8.5)
-                    })
-                    .collect();
-                path(self, &arc);
-                path(self, &[(4.0, 3.0), (5.0, 7.6), (9.6, 7.6)]);
-            }
-            Icon::Power => {
-                let arc: Vec<(f32, f32)> = (0..=24)
-                    .map(|n| {
-                        let angle = (-55.0 + n as f32 * (290.0 / 24.0)).to_radians();
-                        (12.0 + angle.cos() * 8.5, 13.0 + angle.sin() * 8.5)
-                    })
-                    .collect();
-                path(self, &arc);
-                path(self, &[(12.0, 3.0), (12.0, 11.0)]);
             }
         }
     }
@@ -349,6 +412,15 @@ mod tests {
     }
 
     #[test]
+    fn each_corner_has_its_own_radius() {
+        let mut pixels = vec![0; 20 * 20];
+        let mut canvas = Canvas::new(&mut pixels, 20, 20).unwrap();
+        let area = Area::new(0.0, 0.0, 20.0, 20.0);
+        canvas.capsule(area, [8.0, 8.0, 0.0, 0.0], 0xFFFFFF, None);
+        assert_eq!((pixels[0], pixels[19 * 20]), (0, 0xFFFFFF));
+    }
+
+    #[test]
     fn outline_is_hollow() {
         let mut pixels = vec![0; 20 * 20];
         let mut canvas = Canvas::new(&mut pixels, 20, 20).unwrap();
@@ -361,8 +433,27 @@ mod tests {
     fn every_icon_draws_and_shapes_may_leave_the_buffer() {
         use Icon::*;
         for icon in [
-            Monitor, Sun, Moon, Link, Coffee, Branch, Globe, NoECores, NoSmt, Sliders, Pause, Play,
-            Restore, Power,
+            Plus,
+            ChevronDown,
+            Trash,
+            Info,
+            Gear,
+            Pause,
+            Play,
+            Restore,
+            Power,
+            Sliders,
+            CheckCircle,
+            DashedCircle,
+            SlashCircle,
+            Shield,
+            AlertCircle,
+            Triangle,
+            Check,
+            Search,
+            Folder,
+            Window,
+            Heart,
         ] {
             let mut pixels = vec![0; 48 * 48];
             let mut canvas = Canvas::new(&mut pixels, 48, 48).unwrap();
@@ -370,7 +461,7 @@ mod tests {
             canvas.fill(Area::new(-90.0, -90.0, -50.0, -50.0), 4.0, 0xFF);
             canvas.disc((200.0, 200.0), 5.0, 0xFF);
             let lit = pixels.iter().filter(|&&p| p != 0).count();
-            assert!(lit > 100 && lit < 48 * 48 / 2, "{icon:?}: {lit}");
+            assert!(lit > 60 && lit < 48 * 48 / 2, "{icon:?}: {lit}");
         }
     }
 }

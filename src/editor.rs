@@ -34,6 +34,16 @@ impl Item {
     }
 }
 
+/// A click on a core: all of its threads go on, or all off when all were on.
+pub fn toggle_core(cpus: &mut Vec<u32>, lps: &[u32]) {
+    let whole = lps.iter().all(|lp| cpus.contains(lp));
+    cpus.retain(|c| !lps.contains(c));
+    if !whole {
+        cpus.extend_from_slice(lps);
+        cpus.sort_unstable();
+    }
+}
+
 pub fn items(rules: &[Rule]) -> Vec<Item> {
     rules
         .iter()
@@ -295,6 +305,18 @@ mod tests {
             ],
             vec![l3(0b00_1111), l3(0b11_0000)],
         )
+    }
+
+    #[test]
+    fn a_core_goes_on_and_off_as_a_whole() {
+        let mut cpus = vec![0, 4];
+        toggle_core(&mut cpus, &[2, 3]);
+        assert_eq!(cpus, [0, 2, 3, 4]);
+        toggle_core(&mut cpus, &[2, 3]);
+        assert_eq!(cpus, [0, 4]);
+        // Half a core becomes a whole one first.
+        toggle_core(&mut cpus, &[4, 5]);
+        assert_eq!(cpus, [0, 4, 5]);
     }
 
     #[test]

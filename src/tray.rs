@@ -15,6 +15,10 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, HANDLE,
     HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteObject,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, GetProcessTimes};
@@ -24,16 +28,18 @@ use windows::Win32::UI::Shell::{
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowThreadProcessId, HICON,
-    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MSG, MSGFLT_ALLOW,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
-    SM_CYICON, SM_CYSMICON, SYSTEM_METRICS_INDEX, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
-    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WNDCLASSW, WS_OVERLAPPED,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateIconIndirect, CreateWindowExW,
+    DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO, IDI_APPLICATION, IMAGE_ICON,
+    LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SYSTEM_METRICS_INDEX, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::config::{Config, Rule};
+use crate::dok::{self, TrayState};
 use crate::draw::Icon;
 use crate::i18n::I18n;
 use crate::log::Log;
@@ -52,6 +58,8 @@ const WM_RELOAD: u32 = WM_APP + 2;
 const WM_UPDATE: u32 = WM_APP + 3;
 /// A command chosen in the tray menu.
 const WM_MENU: u32 = WM_APP + 4;
+/// The settings window asks about, or toggles, the pause.
+const WM_PAUSE: u32 = WM_APP + 5;
 /// Callback message of the tray icon.
 const WM_TRAY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
@@ -79,7 +87,9 @@ struct Active {
 
 struct Tray {
     log: Arc<Log>,
-    icon: HICON,
+    icon: Cell<HICON>,
+    /// What `icon` shows; None = still the program icon.
+    shown: Cell<Option<(TrayState, bool)>>,
     /// The same, large: for notifications.
     large_icon: HICON,
     /// None when Windows refused the events: no watching at all.
@@ -198,7 +208,6 @@ fn load_icon(
     width: SYSTEM_METRICS_INDEX,
     height: SYSTEM_METRICS_INDEX,
 ) -> HICON {
-    use windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
     // SAFETY: no pointers.
     let (x, y) = unsafe { (GetSystemMetrics(width), GetSystemMetrics(height)) };
     // SAFETY: an integer resource ID passed as a pointer, as Windows expects.
@@ -217,6 +226,52 @@ fn load_icon(
         // SAFETY: a stock icon.
         Err(_) => unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
     }
+}
+
+/// An icon from `size` x `size` pixels of `0xAARRGGBB`, top row first.
+fn icon_from(size: u32, pixels: &[u32]) -> Option<HICON> {
+    let side = size as i32;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: side,
+            biHeight: -side,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits = std::ptr::null_mut();
+    // SAFETY: a complete header; `bits` is writable.
+    let color =
+        unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
+    if bits.is_null() || pixels.len() != (size * size) as usize {
+        // SAFETY: never selected anywhere.
+        let _ = unsafe { DeleteObject(color.into()) };
+        return None;
+    }
+    // SAFETY: the new section holds exactly size x size pixels.
+    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len()) };
+    // The alpha channel rules; the mask stays empty. Rows are word aligned.
+    let empty = vec![0u8; (size.div_ceil(16) * 2 * size) as usize];
+    // SAFETY: the buffer holds a whole 1-bit bitmap of this size.
+    let mask = unsafe { CreateBitmap(side, side, 1, 1, Some(empty.as_ptr().cast())) };
+    let icon = ICONINFO {
+        fIcon: true.into(),
+        hbmMask: mask,
+        hbmColor: color,
+        ..Default::default()
+    };
+    // SAFETY: both bitmaps are valid; the icon gets copies.
+    let made = unsafe { CreateIconIndirect(&icon) }.ok();
+    // SAFETY: created above and never selected.
+    unsafe {
+        let _ = DeleteObject(color.into());
+        let _ = DeleteObject(mask.into());
+    }
+    made
 }
 
 impl Tray {
@@ -249,13 +304,37 @@ impl Tray {
     fn icon_data(&self, window: HWND) -> NOTIFYICONDATAW {
         let mut data = self.data(window, NIF_MESSAGE | NIF_ICON | NIF_TIP);
         data.uCallbackMessage = WM_TRAY;
-        data.hIcon = self.icon;
+        data.hIcon = self.state_icon();
         // The tooltip would cover the open menu: none while it is open.
         if !menu::is_open() {
             data.uFlags |= NIF_SHOWTIP;
             fill(&mut data.szTip, &self.tooltip());
         }
         data
+    }
+
+    /// The mark for the current state, drawn again only when the state or
+    /// the colour of the taskbar changes.
+    fn state_icon(&self) -> HICON {
+        let state = if self.active.borrow().broken {
+            TrayState::Error
+        } else if self.paused.get() {
+            TrayState::Paused
+        } else {
+            TrayState::Active
+        };
+        let wanted = (state, theme::taskbar_light());
+        if self.shown.get() != Some(wanted) {
+            // SAFETY: no pointers.
+            let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+            if let Some(made) = icon_from(size, &dok::render(size, wanted.0, wanted.1)) {
+                let old = self.icon.replace(made);
+                // SAFETY: the taskbar copied it; a stock icon just stays.
+                let _ = unsafe { DestroyIcon(old) };
+                self.shown.set(Some(wanted));
+            }
+        }
+        self.icon.get()
     }
 
     /// False while there is no taskbar (e.g. right at logon).
@@ -298,6 +377,7 @@ impl Tray {
         let host = ui::Host {
             tray: window,
             reload: WM_RELOAD,
+            pause: WM_PAUSE,
             control: self.control.clone(),
         };
         if let Err(code) = ui::open(host) {
@@ -456,12 +536,18 @@ impl Tray {
         .map(|(id, key, icon, enabled)| menu::Item {
             id: id as u16,
             text: self.text(key),
-            icon,
+            icon: Some(icon),
             enabled,
             separated: id == CMD_QUIT,
         });
         let palette = theme::palette(&self.active.borrow().theme);
-        if let Err(e) = menu::open(window, WM_MENU, at, palette, items.into()) {
+        if let Err(e) = menu::open(
+            window,
+            WM_MENU,
+            (at, menu::Placement::Tray),
+            palette,
+            items.into(),
+        ) {
             self.log
                 .write(&stamp(), &format!("tray menu not opened: {e}"));
         }
@@ -534,6 +620,19 @@ fn handle(tray: &Tray, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Opti
             }
         }
         // The tooltip comes back; a menu opened again meanwhile keeps it off.
+        // From the settings window: w 1 = pause or resume first. The answer:
+        // 0 not watching, 1 watching, 2 paused.
+        WM_PAUSE => {
+            if w.0 == 1 {
+                tray.command(window, CMD_PAUSE);
+            }
+            let state = match (tray.watching.get(), tray.paused.get()) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => 2,
+            };
+            return Some(LRESULT(state));
+        }
         WM_MENU if w.0 == menu::CLOSED => tray.refresh_icon(window),
         WM_MENU => tray.chosen(window, w.0),
         WM_RELOAD => {
@@ -553,6 +652,11 @@ fn handle(tray: &Tray, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Opti
                     .t_args("ui.update_tray", &[("version", &version)]);
                 tray.notify(window, &text);
             }
+        }
+        // Windows switched the colour of the taskbar.
+        WM_SETTINGCHANGE => {
+            tray.refresh_icon(window);
+            return None;
         }
         WM_DESTROY => {
             menu::close();
@@ -661,7 +765,8 @@ pub fn run() -> i32 {
     }
     let tray = Tray {
         log: Arc::clone(&log),
-        icon: load_icon(instance, SM_CXSMICON, SM_CYSMICON),
+        icon: Cell::new(load_icon(instance, SM_CXSMICON, SM_CYSMICON)),
+        shown: Cell::new(None),
         large_icon: load_icon(instance, SM_CXICON, SM_CYICON),
         control,
         thread: Cell::new(None),

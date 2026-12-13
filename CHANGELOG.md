@@ -8,6 +8,18 @@ All notable changes to Affix are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A rules list with program icons, a small map of each rule's processors and what the rule is doing right now.
+- Pause and resume from the settings window; a list of the running copies of a program with their process IDs.
+- A click on a core's name selects or clears the whole core; Ctrl+S saves, Delete removes the selected rule, Shift+Space toggles a whole core.
+- A Discard button, and the program's path rule as a short drop-down.
+
+### Changed
+
+- A new, compact two-pane window in warm colours, with Settings and About as panes of the same window.
+- A new program icon; the tray icon now shows by its shape whether Affix is watching, paused or has a problem.
+
 ## [0.1.0-beta.2] - 2026-12-05
 
 ### Changed
