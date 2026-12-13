@@ -669,7 +669,13 @@ fn row_shapes(look: &Look, canvas: &mut Canvas, all: Area, row: &Row, selected: 
         } else {
             on
         };
-        canvas.fill(area, pxf(look, 1), pixel(c.strong));
+        // High contrast has no quiet colour: unused is hollow.
+        if c.contrast {
+            let color = if selected { c.on_accent } else { c.text };
+            canvas.outline(area, 0.0, line_of(look), pixel(color));
+        } else {
+            canvas.fill(area, pxf(look, 1), pixel(c.strong));
+        }
         if dot.fill > 0.0 {
             let width = ((area.right - area.left) * dot.fill).max(pxf(look, 2));
             let used = Area::new(area.left, area.top, area.left + width, area.bottom);
