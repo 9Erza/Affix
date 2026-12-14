@@ -52,7 +52,7 @@ domyślnie jest ono wyłączone.
 | --- | --- | --- |
 | Pamięć w zasobniku (prywatny zestaw roboczy) | **≤ 5 MB** | 1,4 MB |
 | Pamięć z otwartym oknem ustawień | **≤ 15 MB** | 2,1 MB |
-| CPU w tle | **≈ 0%**: poniżej 1 s czasu procesora na godzinę w spokojnym systemie, najwyżej 8 s, gdy wciąż startują programy | — |
+| CPU w tle | **≈ 0%**: poniżej 1 s czasu procesora na godzinę w spokojnym systemie, najwyżej 8 s, gdy wciąż startują programy | 1,3 s w godzinę na używanym komputerze |
 | Rozmiar pliku .exe | **≤ 1 MB** | 0,95 MB |
 | Od startu do ikony w zasobniku | **< 100 ms** | 16 ms |
 | Okno ustawień z zasobnika | **< 50 ms** | 27 ms |
