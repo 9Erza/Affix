@@ -52,7 +52,7 @@ no network at all, unless you enable the automatic update check or click the che
 | --- | --- | --- |
 | Memory in the tray (private working set) | **≤ 5 MB** | 1.4 MB |
 | Memory with the settings window open | **≤ 15 MB** | 2.1 MB |
-| CPU in the background | **≈ 0 %** — under 1 s of CPU time per hour on a quiet system, at most 8 s while programs keep starting | — |
+| CPU in the background | **≈ 0 %** — under 1 s of CPU time per hour on a quiet system, at most 8 s while programs keep starting | 1.3 s in an hour with the PC in use |
 | Executable size | **≤ 1 MB** | 0.95 MB |
 | Start to tray icon | **< 100 ms** | 16 ms |
 | Settings window from the tray | **< 50 ms** | 27 ms |
